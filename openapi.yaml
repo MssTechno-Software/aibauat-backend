@@ -332,3 +332,27 @@ paths:
         '404':
           description: Project not found.
 
+  /generate-all-content/{project_id}:
+    post:
+      summary: Generate user stories, diagrams and SRS
+      operationId: content.generate_all_content
+      parameters:
+        - {name: project_id, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200': {description: Generated}
+  /get-user-story/{project_id}:
+    get:
+      summary: Get user stories
+      operationId: content.get_user_stories
+      parameters:
+        - {name: project_id, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200': {description: OK}
+  /documentation/SRS/{project_id}:
+    get:
+      summary: Get SRS download link
+      operationId: content.download_srs_documentation
+      parameters:
+        - {name: project_id, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200': {description: OK}
