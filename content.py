@@ -328,15 +328,36 @@ def generate_all_content(project_id: int):
         return jsonify({"error": "Project not found"}), 404
 
     # Build project context from conversation data.
+    # conversation = Conversation.query.filter_by(project_id=project_id).first()
+    # project_context = ""
+    # if conversation and conversation.conversation_data:
+    #     for qa in (conversation.conversation_data.get("QA") or conversation.conversation_data.get("conversation") or []):
+    #         project_context += f"Q: {qa.get('Q', '')}\nA: {qa.get('A', '')}\n"
+    # if not project_context.strip():
+    #     project_context = ("No clarifying Q&A data was provided. Please use the project details and your domain knowledge "
+    #                        "to generate comprehensive content for each section.")
+    # Build project context from conversation data.
+    
     conversation = Conversation.query.filter_by(project_id=project_id).first()
     project_context = ""
     if conversation and conversation.conversation_data:
-        for qa in conversation.conversation_data.get("QA", []):
-            project_context += f"Q: {qa.get('Q', '')}\nA: {qa.get('A', '')}\n"
-    if not project_context.strip():
-        project_context = ("No clarifying Q&A data was provided. Please use the project details and your domain knowledge "
-                           "to generate comprehensive content for each section.")
 
+    # Support both keys for backward compatibility
+        qa_list = (
+        conversation.conversation_data.get("conversation")
+        or conversation.conversation_data.get("QA")
+        or []
+    )
+    for qa in qa_list:
+        q = qa.get("Q", "") or qa.get("question", "")
+        a = qa.get("A", "") or qa.get("answer", "")
+        if q or a:
+            project_context += f"Q: {q}\nA: {a}\n\n"
+            if not project_context.strip():
+                project_context = (
+        "No clarifying Q&A data was provided. Please use the project details "
+        "and your domain knowledge to generate comprehensive content for each section."
+    )
     # STEP 1: Generate User Stories if not already present.
     user_stories_doc = Documentation.query.filter_by(ProjectID=project_id, DocumentType="User Stories").first()
     if not user_stories_doc:

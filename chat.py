@@ -311,6 +311,33 @@ def get_conversation(project_id):
     else:
         return jsonify({"conversation": []}), 200
 
+# @chat_blueprint.route('/conversation/<int:project_id>', methods=['POST'])
+# def manual_save_conversation(project_id):
+#     data = request.get_json()
+#     if not data or 'conversation' not in data:
+#         return jsonify({"error": "Missing conversation data"}), 400
+
+#     conversation_payload = data['conversation']
+#     # Check if the payload is already in Q&A format.
+#     if conversation_payload and isinstance(conversation_payload, list) and "Q" in conversation_payload[0]:
+#         qa_data = conversation_payload
+#     else:
+#         qa_data = transform_history_to_qa(conversation_payload)
+
+#     project = Project.query.get(project_id)
+#     if not project:
+#         return jsonify({"error": "Project not found"}), 404
+
+#     conversation = Conversation.query.filter_by(project_id=project_id).first()
+#     if conversation:
+#         conversation.conversation_data = {"conversation": qa_data}
+#     else:
+#         #conversation = Conversation(project_id=project, conversation_data={"conversation": qa_data})
+#         conversation = Conversation(project_id=project_id, conversation_data={"conversation": qa_data})
+#         db.session.add(conversation)
+#     db.session.commit()
+#     return jsonify({"message": "Conversation saved successfully", "project_id": project_id}), 200
+
 @chat_blueprint.route('/conversation/<int:project_id>', methods=['POST'])
 def manual_save_conversation(project_id):
     data = request.get_json()
@@ -332,11 +359,10 @@ def manual_save_conversation(project_id):
     if conversation:
         conversation.conversation_data = {"conversation": qa_data}
     else:
-        conversation = Conversation(project_id=project, conversation_data={"conversation": qa_data})
+        conversation = Conversation(project_id=project_id, conversation_data={"conversation": qa_data})
         db.session.add(conversation)
     db.session.commit()
     return jsonify({"message": "Conversation saved successfully", "project_id": project_id}), 200
-
 
 def transform_history_to_qa(history):
     """
