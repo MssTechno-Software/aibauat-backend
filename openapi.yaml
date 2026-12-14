@@ -228,10 +228,16 @@ paths:
                     type: string
       operationId: app.update_project
 
-  /chat/start:
+  /chat/{project_id}/start:
     post:
-      summary: Start a new chat session.
+      summary: Start a new chat session for a project.
       operationId: chat.start_chat
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: integer
       responses:
         '200':
           description: Chat session started with a greeting.
@@ -240,13 +246,21 @@ paths:
               schema:
                 type: object
                 properties:
-                  message:
+                  response:
                     type: string
+        '404':
+          description: Project not found.
 
-  /chat/message:
+  /chat/{project_id}/message:
     post:
-      summary: Process a chat message from the user.
+      summary: Process a chat message for a project.
       operationId: chat.chat_message
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: integer
       requestBody:
         description: User's chat message.
         required: true
@@ -257,6 +271,11 @@ paths:
               properties:
                 user_message:
                   type: string
+                User_message:
+                  type: string
+              anyOf:
+                - required: [user_message]
+                - required: [User_message]
       responses:
         '200':
           description: Response from AIBA.
@@ -267,6 +286,10 @@ paths:
                 properties:
                   response:
                     type: string
+        '400':
+          description: Missing message or no active chat session.
+        '404':
+          description: Project not found.
 
   /project/{project_id}/upload-images:
     post:

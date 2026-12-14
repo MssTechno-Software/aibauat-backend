@@ -277,8 +277,12 @@ class ChatSession:
             return []
 
 
-@chat_blueprint.route('/chat/<int:project_id>/start', methods=['POST'])
+# This endpoint is registered by Connexion from openapi.yaml.
 def start_chat(project_id):
+    project = Project.query.get(project_id)
+    if project is None:
+        return jsonify({"error": "Project not found"}), 404
+
     session = ChatSession()
     chat_sessions[project_id] = session
     greeting = session.start()
@@ -286,10 +290,10 @@ def start_chat(project_id):
     return jsonify({"response": greeting})
 
 
-@chat_blueprint.route('/chat/<int:project_id>/message', methods=['POST'])
+# This endpoint is registered by Connexion from openapi.yaml.
 def chat_message(project_id):
-    data = request.get_json()
-    user_message = data.get("User_message")
+    data = request.get_json(silent=True) or {}
+    user_message = data.get("user_message") or data.get("User_message")
     if not user_message:
         return jsonify({"response": "Please provide a valid message."}), 400
     session = chat_sessions.get(project_id)

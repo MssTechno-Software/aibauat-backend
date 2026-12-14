@@ -34,7 +34,6 @@ with open("./files/questions_converted.json", "r", encoding="utf-8") as f:
     questions_data = json.load(f)["questions"]  # Extract the list of questions
 
 
-
 def openai_response(prompt):
     """
     Generates content or diagram syntax using an LLM.
@@ -43,17 +42,17 @@ def openai_response(prompt):
 
     try:
         response = client.chat.completions.create(
-            model = "gpt-4o-mini",
-            messages = [
+            model="gpt-4o-mini",
+            messages=[
                 {"role": "system",
                  "content": "You are a knowledgeable Business Analyst. Provide detailed insights, functional requirements, and business analysis based on the given prompt."},
-                {"role":"user","content": prompt}],
+                {"role": "user", "content": prompt}],
             max_tokens=3500
         )
-        return response.choices[0].message.content
+        return response.choices[0].message.content or ""
     except Exception as e:
         print(f"Error generating with LLM: {e}")
-        return None
+        raise RuntimeError(f"LLM request failed: {e}") from e
 
 def generate_uml_diagram(image_filename, uml_syntax):
     plantuml_server = "http://www.plantuml.com/plantuml/png/"
