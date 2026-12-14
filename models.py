@@ -119,7 +119,8 @@ class SystemArchitectureDiagram(db.Model):
     ProjectID = db.Column(db.Integer, db.ForeignKey('Project.ProjectID'), nullable=False)
     DiagramName = db.Column(db.String(255))
     DiagramType = db.Column(db.String(100))
-    DiagramData = db.Column(db.String(1000))
+    #DiagramData = db.Column(db.String(1000))
+    DiagramData = db.Column(db.Text) 
     CreatedDate = db.Column(db.Date)
 
 class Documentation(db.Model):
