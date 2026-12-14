@@ -1,0 +1,311 @@
+#openapi.yaml
+openapi: 3.0.0
+info:
+  title: Project API
+  version: "1.0"
+paths:
+  /reset/{project_id}:
+    post:
+      summary: Reset the project session
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Session reset successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  project_id:
+                    type: integer
+      operationId: app.reset_project_session
+
+  /project:
+    post:
+      summary: Create a new project
+      requestBody:
+        description: Project details for creation
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ProjectName:
+                  type: string
+                CreatedBy:
+                  type: string
+                ClientName:
+                  type: string
+                ProjectManager:
+                  type: string
+                ProductOwner:
+                  type: string
+                BusinessAnalysts:
+                  type: string
+                StartDate:
+                  type: string
+                  format: date
+                EndDate:
+                  type: string
+                  format: date
+                Status:
+                  type: string
+              required:
+                - ProjectName
+                - CreatedBy
+                - ClientName
+                - ProjectManager
+                - ProductOwner
+                - BusinessAnalysts
+      responses:
+        '201':
+          description: Project created successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  ProjectID:
+                    type: integer
+      operationId: app.create_project
+
+  /projects:
+    get:
+      summary: Retrieve all projects
+      responses:
+        '200':
+          description: A list of projects
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projects:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        ProjectID:
+                          type: integer
+                        ProjectName:
+                          type: string
+                        StartDate:
+                          type: string
+                          format: date
+                        EndDate:
+                          type: string
+                          format: date
+                        Status:
+                          type: string
+                        CreatedBy:
+                          type: string
+                        ClientName:
+                          type: string
+                        ProjectManager:
+                          type: string
+                        ProductOwner:
+                          type: string
+                        BusinessAnalysts:
+                          type: string
+      operationId: app.get_all_projects
+
+  /project/{project_id}:
+    get:
+      summary: Get a project by ID
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Project details retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ProjectID:
+                    type: integer
+                  ProjectName:
+                    type: string
+                  StartDate:
+                    type: string
+                    format: date
+                  EndDate:
+                    type: string
+                    format: date
+                  Status:
+                    type: string
+                  CreatedBy:
+                    type: string
+                  ClientName:
+                    type: string
+                  ProjectManager:
+                    type: string
+                  ProductOwner:
+                    type: string
+                  BusinessAnalysts:
+                    type: string
+      operationId: app.get_project
+
+    delete:
+      summary: Delete a project by ID
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Project deleted successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+      operationId: app.delete_project
+
+    put:
+      summary: Update a project by ID
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        description: Project details for update
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ProjectName:
+                  type: string
+                CreatedBy:
+                  type: string
+                ClientName:
+                  type: string
+                ProjectManager:
+                  type: string
+                ProductOwner:
+                  type: string
+                BusinessAnalysts:
+                  type: string
+                StartDate:
+                  type: string
+                  format: date
+                EndDate:
+                  type: string
+                  format: date
+                Status:
+                  type: string
+      responses:
+        '200':
+          description: Project updated successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+      operationId: app.update_project
+
+  /chat/start:
+    post:
+      summary: Start a new chat session.
+      operationId: chat.start_chat
+      responses:
+        '200':
+          description: Chat session started with a greeting.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+
+  /chat/message:
+    post:
+      summary: Process a chat message from the user.
+      operationId: chat.chat_message
+      requestBody:
+        description: User's chat message.
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                user_message:
+                  type: string
+      responses:
+        '200':
+          description: Response from AIBA.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  response:
+                    type: string
+
+  /project/{project_id}/upload-images:
+    post:
+      summary: Upload images for a project
+      operationId: app.upload_images
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                images:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+      responses:
+        '200':
+          description: Images uploaded successfully.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  uploaded_files:
+                    type: array
+                    items:
+                      type: string
+        '404':
+          description: Project not found.
+

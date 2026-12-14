@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>How Can I Help You?</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #f9f9f9;
+      padding: 20px;
+    }
+    .input-container {
+      margin-bottom: 20px;
+    }
+    textarea {
+      width: 100%;
+      height: 120px;
+      padding: 10px;
+      font-size: 1rem;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      resize: vertical;
+    }
+    button {
+      padding: 10px 20px;
+      font-size: 1rem;
+      cursor: pointer;
+      background: #007bff;
+      color: #fff;
+      border: none;
+      border-radius: 4px;
+    }
+    button:hover {
+      background: #0056b3;
+    }
+    #epicContainer {
+      margin-top: 30px;
+    }
+    .epic-tile {
+      background: #fff;
+      border: 1px solid #ddd;
+      border-radius: 5px;
+      padding: 20px;
+      margin-bottom: 20px;
+      box-shadow: 2px 2px 5px rgba(0, 0, 0, 0.1);
+    }
+    .epic-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid #eee;
+      padding-bottom: 10px;
+      margin-bottom: 15px;
+    }
+    .epic-title {
+      font-size: 1.2rem;
+      font-weight: bold;
+      color: #333;
+    }
+    .tshirt-size {
+      font-size: 1rem;
+      background: #f0f0f0;
+      padding: 5px 10px;
+      border-radius: 3px;
+    }
+    .user-story {
+      margin-bottom: 15px;
+      padding-left: 15px;
+      border-left: 3px solid #007bff;
+    }
+    .user-story p {
+      margin: 5px 0;
+    }
+    .acceptance-criteria {
+      margin: 5px 0 0 20px;
+      padding: 0;
+      list-style-type: disc;
+    }
+  </style>
+</head>
+<body>
+  <h1>How can I help you?</h1>
+  <div class="input-container">
+    <textarea id="userInput" placeholder="Enter your project context here..."></textarea>
+  </div>
+  <button id="submitBtn">Submit</button>
+
+  <div id="epicContainer"></div>
+
+  <script>
+    document.getElementById("submitBtn").addEventListener("click", function () {
+      const userInput = document.getElementById("userInput").value;
+      // Replace with your actual API endpoint.
+      const apiUrl = "http://127.0.0.1:5000/generate-user-story";
+
+      fetch(apiUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: userInput })
+      })
+        .then((response) => {
+          if (!response.ok) {
+            throw new Error("Network response was not ok");
+          }
+          return response.json();
+        })
+        .then((data) => {
+          const container = document.getElementById("epicContainer");
+          container.innerHTML = "";
+          if (data.epics && Array.isArray(data.epics)) {
+            data.epics.forEach((epic) => {
+              const epicTile = document.createElement("div");
+              epicTile.className = "epic-tile";
+
+              // Epic header with label, title, and T-shirt size
+              const epicHeader = document.createElement("div");
+              epicHeader.className = "epic-header";
+
+              const epicTitle = document.createElement("div");
+              epicTitle.className = "epic-title";
+              epicTitle.innerHTML = "<strong>Epic:</strong> " + epic.epic;
+              epicHeader.appendChild(epicTitle);
+
+              const tshirtSize = document.createElement("div");
+              tshirtSize.className = "tshirt-size";
+              tshirtSize.textContent = "T-shirt Size: " + epic.tshirt_size;
+              epicHeader.appendChild(tshirtSize);
+
+              epicTile.appendChild(epicHeader);
+
+              // Render user stories with labels
+              if (
+                epic.details &&
+                epic.details.user_stories &&
+                Array.isArray(epic.details.user_stories)
+              ) {
+                epic.details.user_stories.forEach((us) => {
+                  const userStoryDiv = document.createElement("div");
+                  userStoryDiv.className = "user-story";
+
+                  const storyLabel = document.createElement("p");
+                  storyLabel.innerHTML = "<strong>User Story:</strong> " + us.user_story;
+                  userStoryDiv.appendChild(storyLabel);
+
+                  const criteriaLabel = document.createElement("p");
+                  criteriaLabel.innerHTML = "<strong>Acceptance Criteria:</strong>";
+                  userStoryDiv.appendChild(criteriaLabel);
+
+                  if (us.acceptance_criteria && Array.isArray(us.acceptance_criteria)) {
+                    const criteriaList = document.createElement("ul");
+                    criteriaList.className = "acceptance-criteria";
+                    us.acceptance_criteria.forEach((criterion) => {
+                      const li = document.createElement("li");
+                      li.textContent = criterion;
+                      criteriaList.appendChild(li);
+                    });
+                    userStoryDiv.appendChild(criteriaList);
+                  }
+                  epicTile.appendChild(userStoryDiv);
+                });
+              }
+              container.appendChild(epicTile);
+            });
+          } else {
+            container.innerHTML = "<p>No epics found in the response.</p>";
+          }
+        })
+        .catch((error) => {
+          document.getElementById("epicContainer").innerHTML = `<p>Error: ${error.message}</p>`;
+        });
+    });
+  </script>
+</body>
+</html>

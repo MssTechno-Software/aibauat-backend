@@ -1,0 +1,90 @@
+{
+  "questions": [
+    {
+      "id": 1,
+      "text": "What problem are we trying to solve?"
+    },
+    {
+      "id": 2,
+      "text": "How will the product solve that problem?"
+    },
+    {
+      "id": 3,
+      "text": "What are the customer’s needs or pain points?",
+      "sub_questions": [
+        {
+          "id": 4,
+          "text": "How are we currently solving these needs or pain points?"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "text": "What existing solutions or competitors are in the market?",
+      "sub_questions": [
+        {
+          "id": 6,
+          "text": "How will we differentiate our product from competitors?"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "text": "What is the company about, vision, and unique selling point, link for website, etc.?"
+    },
+    {
+      "id": 8,
+      "text": "Who is the target audience?"
+    },
+    {
+      "id": 9,
+      "text": "What are our goals and key performance indicators (KPIs)?",
+      "sub_questions": [
+        {
+          "id": 10,
+          "text": "How does this project align with the organization's goals?"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "text": "What are the technical constraints and possibilities?",
+      "sub_questions": [
+        {
+          "id": 12,
+          "text": "What are the potential risks and challenges?"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "text": "What is the estimated timeline and budget for this project?",
+      "sub_questions": [
+        {
+          "id": 14,
+          "text": "What is the pricing strategy for this product?"
+        },
+        {
+          "id": 15,
+          "text": "What are the must-have features and nice-to-have features?"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "text": "What kind of post-launch support and maintenance will this product require?"
+    },
+    {
+      "id": 18,
+      "text": "How can this product contribute to sustainability and environmental responsibility?"
+    },
+    {
+      "id": 19,
+      "text": "How will this product support accessibility and inclusivity?"
+    },
+    {
+      "id": 20,
+      "text": "What is the long-term vision for this product beyond the immediate release?"
+    }
+  ]
+}
