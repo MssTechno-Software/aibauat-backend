@@ -1,8 +1,10 @@
-#openapi.yaml
+
 openapi: 3.0.0
+
 info:
   title: Project API
   version: "1.0"
+
 paths:
   /reset/{project_id}:
     post:
@@ -27,54 +29,21 @@ paths:
                     type: integer
       operationId: app.reset_project_session
 
- 
-/project:
-  post:
-    summary: Create a new project
-    description: Project details for creation
-    requestBody:
-      description: Project details for creation
-      required: true
-      content:
-        application/json:
-          schema:
-            type: object
-            properties:
-              ProjectName:
-                type: string
-              CreatedBy:
-                type: string
-              ClientName:
-                type: string
-              ProjectManager:
-                type: string
-              ProductOwner:
-                type: string
-              BusinessAnalysts:
-                type: string
-              StartDate:
-                type: string
-                format: date
-                nullable: true
-              EndDate:
-                type: string
-                format: date
-                nullable: true
-              Status:
-                type: string
-                nullable: true
-            required:
-              - ProjectName
-              - CreatedBy
-              - ClientName
-              - ProjectManager
-              - ProductOwner
-              - BusinessAnalysts
-    responses:
-      '201':
-        description: Project created successfully
-      '400':
-        description: Invalid project details
+  /project:
+    post:
+      summary: Create a project
+      requestBody:
+        description: Project details for creation
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Project'
+      responses:
+        '201':
+          description: Project created successfully
+        '400':
+          description: Invalid project details
 
   /projects:
     get:
@@ -356,6 +325,7 @@ paths:
                           type: string
                         A:
                           type: string
+
     post:
       summary: Manually save a conversation for a project
       operationId: chat.manual_save_conversation
@@ -473,7 +443,6 @@ paths:
         '500':
           description: Document creation failed.
 
-
   /requirements-intake/{project_id}:
     post:
       summary: Send a requirements message; returns clarifying questions or generates BRD and SRD together
@@ -569,6 +538,16 @@ components:
           type: integer
         ProjectName:
           type: string
+        CreatedBy:
+          type: string
+        ClientName:
+          type: string
+        ProjectManager:
+          type: string
+        ProductOwner:
+          type: string
+        BusinessAnalysts:
+          type: string
         StartDate:
           type: string
           format: date
@@ -580,13 +559,10 @@ components:
         Status:
           type: string
           nullable: true
-        CreatedBy:
-          type: string
-        ClientName:
-          type: string
-        ProjectManager:
-          type: string
-        ProductOwner:
-          type: string
-        BusinessAnalysts:
-          type: string
+      required:
+        - ProjectName
+        - CreatedBy
+        - ClientName
+        - ProjectManager
+        - ProductOwner
+        - BusinessAnalysts
