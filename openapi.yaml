@@ -27,57 +27,54 @@ paths:
                     type: integer
       operationId: app.reset_project_session
 
-  /project:
-    post:
-      summary: Create a new project
-      requestBody:
-        description: Project details for creation
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                ProjectName:
-                  type: string
-                CreatedBy:
-                  type: string
-                ClientName:
-                  type: string
-                ProjectManager:
-                  type: string
-                ProductOwner:
-                  type: string
-                BusinessAnalysts:
-                  type: string
-                StartDate:
-                  type: string
-                  format: date
-                EndDate:
-                  type: string
-                  format: date
-                Status:
-                  type: string
-              required:
-                - ProjectName
-                - CreatedBy
-                - ClientName
-                - ProjectManager
-                - ProductOwner
-                - BusinessAnalysts
-      responses:
-        '201':
-          description: Project created successfully
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  message:
-                    type: string
-                  ProjectID:
-                    type: integer
-      operationId: app.create_project
+ 
+/project:
+  post:
+    summary: Create a new project
+    description: Project details for creation
+    requestBody:
+      description: Project details for creation
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              ProjectName:
+                type: string
+              CreatedBy:
+                type: string
+              ClientName:
+                type: string
+              ProjectManager:
+                type: string
+              ProductOwner:
+                type: string
+              BusinessAnalysts:
+                type: string
+              StartDate:
+                type: string
+                format: date
+                nullable: true
+              EndDate:
+                type: string
+                format: date
+                nullable: true
+              Status:
+                type: string
+                nullable: true
+            required:
+              - ProjectName
+              - CreatedBy
+              - ClientName
+              - ProjectManager
+              - ProductOwner
+              - BusinessAnalysts
+    responses:
+      '201':
+        description: Project created successfully
+      '400':
+        description: Invalid project details
 
   /projects:
     get:
