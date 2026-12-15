@@ -47,7 +47,7 @@ def openai_response(prompt):
                 {"role": "system",
                  "content": "You are a knowledgeable Business Analyst. Provide detailed insights, functional requirements, and business analysis based on the given prompt."},
                 {"role": "user", "content": prompt}],
-            max_tokens=3500
+            max_tokens=6000
         )
         return response.choices[0].message.content or ""
     except Exception as e:

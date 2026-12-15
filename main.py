@@ -5,7 +5,7 @@ from models import db
 from config import Config
 from chat import chat_blueprint  # Import the blueprint
 from content import content_blueprint
-
+from documents import documents_blueprint
 # Create a Connexion application
 app = connexion.App(__name__, specification_dir='./')
 flask_app = app.app
@@ -27,7 +27,7 @@ CORS(flask_app)
 # Register the blueprints
 flask_app.register_blueprint(chat_blueprint)
 flask_app.register_blueprint(content_blueprint)
-
+flask_app.register_blueprint(documents_blueprint)
 # Initialize the database
 db.init_app(flask_app)
 with flask_app.app_context():

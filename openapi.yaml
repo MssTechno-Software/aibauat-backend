@@ -475,3 +475,121 @@ paths:
           description: Project or SRS not found.
         '500':
           description: Document creation failed.
+
+
+  /requirements-intake/{project_id}:
+    post:
+      summary: Send a requirements message; returns clarifying questions or generates BRD and SRD together
+      operationId: documents.requirements_intake
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message:
+                  type: string
+                  description: Full project requirement text.
+      responses:
+        '200':
+          description: Either need_more_info (with clarifying_questions) or documents_generated (with brd and srd).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [need_more_info, documents_generated]
+                  message:
+                    type: string
+                  summary_of_understanding:
+                    type: string
+                  missing_areas:
+                    type: array
+                    items:
+                      type: string
+                  clarifying_questions:
+                    type: array
+                    items:
+                      type: string
+                  next_action:
+                    type: string
+                  brd:
+                    type: object
+                    additionalProperties: true
+                  srd:
+                    type: object
+                    additionalProperties: true
+        '400':
+          description: Missing message field.
+        '404':
+          description: Project not found.
+        '500':
+          description: Analysis or document generation failed.
+
+  /documentation/BRD-SRD/{project_id}:
+    get:
+      summary: Build the BRD and SRD Word documents and return both download links
+      operationId: documents.download_brd_srd_documentation
+      parameters:
+        - name: project_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Links to the generated BRD and SRD .docx files.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  brd_download_link:
+                    type: string
+                  srd_download_link:
+                    type: string
+        '404':
+          description: Project, BRD or SRD not found.
+        '500':
+          description: Failed to parse the stored document or create the Word file.
+
+components:
+  schemas:
+    Project:
+      type: object
+      properties:
+        ProjectID:
+          type: integer
+        ProjectName:
+          type: string
+        StartDate:
+          type: string
+          format: date
+          nullable: true
+        EndDate:
+          type: string
+          format: date
+          nullable: true
+        Status:
+          type: string
+          nullable: true
+        CreatedBy:
+          type: string
+        ClientName:
+          type: string
+        ProjectManager:
+          type: string
+        ProductOwner:
+          type: string
+        BusinessAnalysts:
+          type: string
