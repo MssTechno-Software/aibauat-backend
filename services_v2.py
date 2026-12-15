@@ -34,82 +34,258 @@ with open("./files/questions_converted.json", "r", encoding="utf-8") as f:
     questions_data = json.load(f)["questions"]  # Extract the list of questions
 
 
-def openai_response(prompt):
-    """
-    Generates content or diagram syntax using an LLM.
-    """
-    client = OpenAI()
+# def openai_response(prompt):
+#     """
+#     Generates content or diagram syntax using an LLM.
+#     """
+#     client = OpenAI()
 
+#     try:
+#         response = client.chat.completions.create(
+#             model="gpt-4o-mini",
+#             messages=[
+#                 {"role": "system",
+#                  "content": "You are a knowledgeable Business Analyst. Provide detailed insights, functional requirements, and business analysis based on the given prompt."},
+#                 {"role": "user", "content": prompt}],
+#             max_tokens=6000
+#         )
+#         return response.choices[0].message.content or ""
+#     except Exception as e:
+#         print(f"Error generating with LLM: {e}")
+#         raise RuntimeError(f"LLM request failed: {e}") from e
+
+def openai_json_response(prompt, model="gpt-4o-mini", temperature=0.3, max_tokens=6000):
+    """Always returns valid JSON string. Use for BRD / SRD / analysis."""
+    client = OpenAI()
     try:
         response = client.chat.completions.create(
-            model="gpt-4o-mini",
+            model=model,
             messages=[
-                {"role": "system",
-                 "content": "You are a knowledgeable Business Analyst. Provide detailed insights, functional requirements, and business analysis based on the given prompt."},
-                {"role": "user", "content": prompt}],
-            max_tokens=6000
+                {
+                    "role": "system",
+                    "content": (
+                        "You are an expert Business & Systems Analyst. "
+                        "Always respond with pure valid JSON only. "
+                        "Never add markdown, explanations, or extra text."
+                    ),
+                },
+                {"role": "user", "content": prompt},
+            ],
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format={"type": "json_object"},
         )
         return response.choices[0].message.content or ""
     except Exception as e:
-        print(f"Error generating with LLM: {e}")
-        raise RuntimeError(f"LLM request failed: {e}") from e
+        print(f"Error generating JSON with LLM: {e}")
+        raise RuntimeError(f"LLM JSON request failed: {e}") from e
 
-def generate_uml_diagram(image_filename, uml_syntax):
-    plantuml_server = "http://www.plantuml.com/plantuml/png/"
-    plantuml = PlantUML(url=plantuml_server)
-
-    cleaned_output = uml_syntax.strip().replace("```", "").replace("plantuml", "")
-
+def openai_text_response(prompt, model="gpt-4o-mini", temperature=0.2, max_tokens=4000):
+    """Returns plain text. Use for Mermaid / PlantUML diagram syntax only."""
+    client = OpenAI()
     try:
-        image_filename = f"{image_filename}.png"
-        image_path = os.path.join('static', image_filename)
+        response = client.chat.completions.create(
+            model=model,
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "You are an expert software architect. "
+                        "Return ONLY the diagram syntax requested. "
+                        "No markdown fences, no explanations, no JSON."
+                    ),
+                },
+                {"role": "user", "content": prompt},
+            ],
+            temperature=temperature,
+            max_tokens=max_tokens,
+            # NO response_format here – plain text
+        )
+        return response.choices[0].message.content or ""
+    except Exception as e:
+        print(f"Error generating text with LLM: {e}")
+        raise RuntimeError(f"LLM text request failed: {e}") from e
 
-        with open(image_path, "wb") as fh:
-            fh.write(plantuml.processes(cleaned_output))
 
-        # Return the relative URL for the image
-        return f'/static/{image_filename}'
-    except:
-        print("Failed to generate image:")
+# Backward compatibility – old name points to JSON version
+def openai_response(prompt, model="gpt-4o-mini", temperature=0.3, max_tokens=6000):
+    return openai_json_response(prompt, model=model, temperature=temperature, max_tokens=max_tokens)
+
+# def generate_uml_diagram(image_filename, uml_syntax):
+#     plantuml_server = "http://www.plantuml.com/plantuml/png/"
+#     plantuml = PlantUML(url=plantuml_server)
+
+#     cleaned_output = uml_syntax.strip().replace("```", "").replace("plantuml", "")
+
+#     try:
+#         image_filename = f"{image_filename}.png"
+#         image_path = os.path.join('static', image_filename)
+
+#         with open(image_path, "wb") as fh:
+#             fh.write(plantuml.processes(cleaned_output))
+
+#         # Return the relative URL for the image
+#         return f'/static/{image_filename}'
+#     except:
+#         print("Failed to generate image:")
+#         return None
+
+
+# def format_mermaid_syntax(output):
+#     cleaned_output = output.strip().replace("```", "")
+#     mermaid_match = re.search(r"(graph TD|graph LR|sequenceDiagram|classDiagram|stateDiagram-v2|flowchart TD).*", cleaned_output, re.DOTALL)
+
+#     if not mermaid_match:
+#         return "No valid Mermaid syntax found in the output."
+
+#     mermaid_syntax = mermaid_match.group(0).strip()
+#     mermaid_syntax = "\n".join([line.strip() for line in mermaid_syntax.splitlines() if line.strip()])
+#     return mermaid_syntax
+
+
+# def generate_mermaid_diagram(image_filename, mermaid_syntax):
+#     try:
+#         encoded_syntax = base64.urlsafe_b64encode(mermaid_syntax.encode("utf-8")).decode("utf-8")
+#         url = f"https://mermaid.ink/img/{encoded_syntax}"
+#         response = requests.get(url)
+
+#         if response.status_code == 200:
+#             image_filename = f"{image_filename}.png"
+#             image_path = os.path.join('static', image_filename)
+
+#             # Ensure the 'static' directory exists
+#             if not os.path.exists('static'):
+#                 os.makedirs('static')
+
+#             with open(image_path, "wb") as file:
+#                 file.write(response.content)
+
+#             print(f"Mermaid diagram saved: {image_path}")  # Debugging
+#             return f'/static/{image_filename}'
+#         else:
+#             print(f"Failed to generate Mermaid diagram: {response.status_code}, {response.text}")
+#             return None
+#     except Exception as e:
+#         print(f"Error generating Mermaid diagram: {e}")
+#         return None
+
+def _ensure_static_dir():
+    static_dir = os.path.join(os.getcwd(), "static")
+    os.makedirs(static_dir, exist_ok=True)
+    return static_dir
+
+
+def _safe_filename(name: str) -> str:
+    """Remove spaces/special chars from filename."""
+    name = re.sub(r'[^\w\-]+', '_', name.strip())
+    return name[:80] or "diagram"
+
+
+def format_mermaid_syntax(output: str) -> str:
+    if not output:
+        return ""
+    cleaned = output.strip()
+    # Remove markdown fences
+    cleaned = re.sub(r'^```(?:mermaid)?\s*', '', cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r'\s*```$', '', cleaned)
+    cleaned = cleaned.strip()
+
+    # Try to find a valid mermaid block
+    match = re.search(
+        r'((?:graph|flowchart|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie|mindmap)\s*[\s\S]+)',
+        cleaned,
+        re.IGNORECASE
+    )
+    if match:
+        cleaned = match.group(1).strip()
+
+    # Normalize line by line
+    lines = [line.rstrip() for line in cleaned.splitlines() if line.strip()]
+    return "\n".join(lines)
+
+
+def generate_mermaid_diagram(image_filename: str, mermaid_syntax: str):
+    """
+    Generate Mermaid PNG and save under static/.
+    Returns relative path like /static/xxx.png or None.
+    """
+    try:
+        syntax = format_mermaid_syntax(mermaid_syntax)
+        if not syntax:
+            print("Mermaid: empty syntax after cleaning")
+            return None
+
+        # Prefer kroki (more reliable than mermaid.ink raw base64)
+        try:
+            resp = requests.post(
+                "https://kroki.io/mermaid/png",
+                data=syntax.encode("utf-8"),
+                headers={"Content-Type": "text/plain"},
+                timeout=30
+            )
+            if resp.status_code == 200 and resp.content:
+                static_dir = _ensure_static_dir()
+                fname = f"{_safe_filename(image_filename)}_{uuid.uuid4().hex[:8]}.png"
+                image_path = os.path.join(static_dir, fname)
+                with open(image_path, "wb") as f:
+                    f.write(resp.content)
+                print(f"Mermaid diagram saved: {image_path}")
+                return f"/static/{fname}"
+        except Exception as e:
+            print(f"Kroki mermaid failed, falling back to mermaid.ink: {e}")
+
+        # Fallback: mermaid.ink
+        encoded = base64.urlsafe_b64encode(syntax.encode("utf-8")).decode("utf-8")
+        url = f"https://mermaid.ink/img/{encoded}"
+        response = requests.get(url, timeout=30)
+        if response.status_code == 200 and response.content:
+            static_dir = _ensure_static_dir()
+            fname = f"{_safe_filename(image_filename)}_{uuid.uuid4().hex[:8]}.png"
+            image_path = os.path.join(static_dir, fname)
+            with open(image_path, "wb") as f:
+                f.write(response.content)
+            print(f"Mermaid diagram saved (ink): {image_path}")
+            return f"/static/{fname}"
+
+        print(f"Mermaid generation failed: {response.status_code}")
+        return None
+    except Exception as e:
+        print(f"Error generating Mermaid diagram: {e}")
         return None
 
 
-def format_mermaid_syntax(output):
-    cleaned_output = output.strip().replace("```", "")
-    mermaid_match = re.search(r"(graph TD|graph LR|sequenceDiagram|classDiagram|stateDiagram-v2|flowchart TD).*", cleaned_output, re.DOTALL)
-
-    if not mermaid_match:
-        return "No valid Mermaid syntax found in the output."
-
-    mermaid_syntax = mermaid_match.group(0).strip()
-    mermaid_syntax = "\n".join([line.strip() for line in mermaid_syntax.splitlines() if line.strip()])
-    return mermaid_syntax
-
-
-def generate_mermaid_diagram(image_filename, mermaid_syntax):
+def generate_uml_diagram(image_filename: str, uml_syntax: str):
+    """
+    Generate PlantUML PNG and save under static/.
+    Returns relative path like /static/xxx.png or None.
+    """
     try:
-        encoded_syntax = base64.urlsafe_b64encode(mermaid_syntax.encode("utf-8")).decode("utf-8")
-        url = f"https://mermaid.ink/img/{encoded_syntax}"
-        response = requests.get(url)
-
-        if response.status_code == 200:
-            image_filename = f"{image_filename}.png"
-            image_path = os.path.join('static', image_filename)
-
-            # Ensure the 'static' directory exists
-            if not os.path.exists('static'):
-                os.makedirs('static')
-
-            with open(image_path, "wb") as file:
-                file.write(response.content)
-
-            print(f"Mermaid diagram saved: {image_path}")  # Debugging
-            return f'/static/{image_filename}'
-        else:
-            print(f"Failed to generate Mermaid diagram: {response.status_code}, {response.text}")
+        if not uml_syntax:
             return None
+
+        cleaned = uml_syntax.strip()
+        cleaned = re.sub(r'^```(?:plantuml)?\s*', '', cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r'\s*```$', '', cleaned)
+        cleaned = cleaned.strip()
+
+        # Ensure @startuml / @enduml
+        if not cleaned.lower().startswith("@startuml"):
+            cleaned = "@startuml\n" + cleaned
+        if not cleaned.lower().endswith("@enduml"):
+            cleaned = cleaned + "\n@enduml"
+
+        plantuml = PlantUML(url="http://www.plantuml.com/plantuml/png/")
+        static_dir = _ensure_static_dir()
+        fname = f"{_safe_filename(image_filename)}_{uuid.uuid4().hex[:8]}.png"
+        image_path = os.path.join(static_dir, fname)
+
+        with open(image_path, "wb") as fh:
+            fh.write(plantuml.processes(cleaned))
+
+        print(f"PlantUML diagram saved: {image_path}")
+        return f"/static/{fname}"
     except Exception as e:
-        print(f"Error generating Mermaid diagram: {e}")
+        print(f"Error generating PlantUML diagram: {e}")
         return None
 
 def generate_uml_diagram(image_filename, uml_syntax):
@@ -149,6 +325,7 @@ def generate_uml_diagram(image_filename, uml_syntax):
     except Exception as e:
         print(f"Error generating PlantUML diagram: {e}")
         return None
+    
 def create_word_file_diagram(file_path, diagram_type, title, content, project_title=None, custom_first_page_image=None):
     # Create a Word document
     document = Document()
@@ -411,48 +588,115 @@ def create_word_file(file_path, title, content, project_title=None, custom_logo_
     process_markdown_content(additional_doc, content)
 
     # Process diagrams (if any)
+    # if diagrams:
+    #     print("Starting diagram generation and insertion...")  # Debugging
+    #     for diagram in diagrams:
+    #         print(f"Processing diagram: {diagram}")  # Debugging
+    #         diagram_type = diagram.get("DiagramType")
+    #         diagram_data = diagram.get("DiagramData")
+
+    #         # Clean the diagram data
+    #         if diagram_data:
+    #             diagram_data = diagram_data.strip().replace("```", "").replace("plantuml", "").replace("mermaid", "")
+
+    #         print(f"Diagram Type: {diagram_type}, Diagram Data: {diagram_data}")  # Debugging
+
+    #         if diagram_type == "Mermaid Diagram" and is_valid_mermaid_syntax(diagram_data):
+    #             print("Generating Mermaid diagram...")  # Debugging
+    #             diagram_url = generate_mermaid_diagram(diagram_type, diagram_data)
+    #         elif diagram_type in ["System Diagram", "ERD"] and is_valid_plantuml_syntax(diagram_data):
+    #             print("Generating PlantUML diagram...")  # Debugging
+    #             diagram_url = generate_uml_diagram(diagram_type, diagram_data)
+    #         else:
+    #             print(f"Invalid syntax for diagram type: {diagram_type}")  # Debugging
+    #             continue
+
+    #         if diagram_url is None:
+    #             print(f"Failed to generate diagram: {diagram_type}")  # Debugging
+    #             continue
+
+    #         print(f"Generated Diagram URL: {diagram_url}")  # Debugging
+
+    #         # Insert the diagram into the document
+    #         try:
+    #             image_path = os.path.join(os.getcwd(), diagram_url.lstrip('/'))
+    #             if os.path.exists(image_path):
+    #                 print(f"Image found: {image_path}")  # Debugging
+    #                 additional_doc.add_paragraph(diagram_type)  # Add a title for the diagram
+    #                 additional_doc.add_picture(image_path, width=Inches(6))  # Adjust width as needed
+    #             else:
+    #                 print(f"Image not found: {image_path}")  # Debugging
+    #                 additional_doc.add_paragraph(f"Failed to load diagram: {diagram_type}")
+    #         except Exception as e:
+    #             print(f"Failed to insert diagram: {e}")  # Debugging
+    #             additional_doc.add_paragraph(f"Failed to insert diagram: {diagram_type}")
+        # ---------- Process diagrams (FIXED) ----------
     if diagrams:
-        print("Starting diagram generation and insertion...")  # Debugging
+        print("Starting diagram generation and insertion...")
+        additional_doc.add_page_break()
+        additional_doc.add_heading("System Architecture Diagrams", level=1)
+
         for diagram in diagrams:
-            print(f"Processing diagram: {diagram}")  # Debugging
-            diagram_type = diagram.get("DiagramType")
-            diagram_data = diagram.get("DiagramData")
+            diagram_type = (diagram.get("DiagramType") or "").strip()
+            diagram_data = diagram.get("DiagramData") or ""
 
-            # Clean the diagram data
-            if diagram_data:
-                diagram_data = diagram_data.strip().replace("```", "").replace("plantuml", "").replace("mermaid", "")
+            print(f"Processing diagram: {diagram_type}")
 
-            print(f"Diagram Type: {diagram_type}, Diagram Data: {diagram_data}")  # Debugging
+            if not diagram_data.strip():
+                additional_doc.add_paragraph(f"{diagram_type}: No diagram data available.")
+                continue
 
-            if diagram_type == "Mermaid Diagram" and is_valid_mermaid_syntax(diagram_data):
-                print("Generating Mermaid diagram...")  # Debugging
+            diagram_url = None
+
+            # Decide type more safely
+            lower_type = diagram_type.lower()
+            is_mermaid = "mermaid" in lower_type
+            is_plantuml = any(x in lower_type for x in ["system", "erd", "plantuml", "uml"])
+
+            if is_mermaid:
                 diagram_url = generate_mermaid_diagram(diagram_type, diagram_data)
-            elif diagram_type in ["System Diagram", "ERD"] and is_valid_plantuml_syntax(diagram_data):
-                print("Generating PlantUML diagram...")  # Debugging
+            elif is_plantuml:
                 diagram_url = generate_uml_diagram(diagram_type, diagram_data)
             else:
-                print(f"Invalid syntax for diagram type: {diagram_type}")  # Debugging
+                # Try both as fallback
+                diagram_url = generate_mermaid_diagram(diagram_type, diagram_data)
+                if not diagram_url:
+                    diagram_url = generate_uml_diagram(diagram_type, diagram_data)
+
+            if not diagram_url:
+                print(f"Failed to generate diagram: {diagram_type}")
+                additional_doc.add_paragraph(f"Failed to generate diagram: {diagram_type}")
                 continue
 
-            if diagram_url is None:
-                print(f"Failed to generate diagram: {diagram_type}")  # Debugging
+            # Resolve local file path robustly
+            # diagram_url is like "/static/xxx.png"
+            relative = diagram_url.lstrip("/").replace("\\", "/")
+            image_path = os.path.join(os.getcwd(), *relative.split("/"))
+
+            print(f"Looking for image at: {image_path}")
+
+            if not os.path.isfile(image_path):
+                print(f"Image not found: {image_path}")
+                additional_doc.add_paragraph(f"Failed to load diagram image: {diagram_type}")
                 continue
 
-            print(f"Generated Diagram URL: {diagram_url}")  # Debugging
-
-            # Insert the diagram into the document
             try:
-                image_path = os.path.join(os.getcwd(), diagram_url.lstrip('/'))
-                if os.path.exists(image_path):
-                    print(f"Image found: {image_path}")  # Debugging
-                    additional_doc.add_paragraph(diagram_type)  # Add a title for the diagram
-                    additional_doc.add_picture(image_path, width=Inches(6))  # Adjust width as needed
-                else:
-                    print(f"Image not found: {image_path}")  # Debugging
-                    additional_doc.add_paragraph(f"Failed to load diagram: {diagram_type}")
+                # Title
+                p = additional_doc.add_paragraph()
+                run = p.add_run(diagram_type)
+                run.bold = True
+                run.font.size = Pt(14)
+
+                # Embed image
+                additional_doc.add_picture(image_path, width=Inches(6.0))
+                last_para = additional_doc.paragraphs[-1]
+                last_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+                additional_doc.add_paragraph("")  # spacing
+                print(f"Successfully embedded: {diagram_type}")
             except Exception as e:
-                print(f"Failed to insert diagram: {e}")  # Debugging
-                additional_doc.add_paragraph(f"Failed to insert diagram: {diagram_type}")
+                print(f"Failed to insert diagram {diagram_type}: {e}")
+                additional_doc.add_paragraph(f"Failed to insert diagram: {diagram_type} ({e})")
 
     # Process uploaded images from project-specific folder
     image_extensions = ('.png', '.jpg', '.jpeg', '.bmp', '.gif')
