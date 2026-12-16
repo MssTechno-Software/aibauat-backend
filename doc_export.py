@@ -34,7 +34,7 @@ GREY = RGBColor(89, 89, 89)
 
 DOC_TITLES = {
     "BRD": "Business Requirements Document",
-    "SRC": "Software Requirements Document",
+    "SRC": "Software Requirements Specification",
 }
 
 TITLE_KEYS = ("ID", "Title", "Name", "Role", "Risk", "Requirement", "Milestone", "Term")
