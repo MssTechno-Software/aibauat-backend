@@ -13,6 +13,10 @@ flask_app = app.app
 # Configure your Flask app
 flask_app.config.from_object(Config)
 
+# keep JSON key order exactly as stored (Flask sorts keys alphabetically by default,
+# which scrambles BRD/SRD sections, table columns and item fields)
+flask_app.json.sort_keys = False
+
 # # Enable CORS for all routes
 # CORS(flask_app, resources={
 #     r"/*": {

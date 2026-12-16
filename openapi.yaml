@@ -479,7 +479,7 @@ paths:
 
   /requirements-intake/{project_id}:
     post:
-      summary: Send a requirements message; returns clarifying questions or generates BRD and SRD together
+      summary: Send a requirements message; returns clarifying questions or generates BRD and SRC together
       operationId: documents.requirements_intake
       parameters:
         - name: project_id
@@ -500,7 +500,7 @@ paths:
                   description: Full project requirement text.
       responses:
         '200':
-          description: Either need_more_info (with clarifying_questions) or documents_generated (with brd and srd).
+          description: Either need_more_info (with clarifying_questions) or documents_generated (with brd and src).
           content:
             application/json:
               schema:
@@ -526,7 +526,7 @@ paths:
                   brd:
                     type: object
                     additionalProperties: true
-                  srd:
+                  src:
                     type: object
                     additionalProperties: true
         '400':
@@ -536,10 +536,10 @@ paths:
         '500':
           description: Analysis or document generation failed.
 
-  /documentation/BRD-SRD/{project_id}:
+  /documentation/BRD-SRC/{project_id}:
     get:
-      summary: Build the BRD and SRD Word documents and return both download links
-      operationId: documents.download_brd_srd_documentation
+      summary: Build the BRD and SRC Word documents and return both download links
+      operationId: documents.download_brd_src_documentation
       parameters:
         - name: project_id
           in: path
@@ -548,7 +548,7 @@ paths:
             type: integer
       responses:
         '200':
-          description: Links to the generated BRD and SRD .docx files.
+          description: Links to the generated BRD and SRC .docx files.
           content:
             application/json:
               schema:
@@ -556,16 +556,16 @@ paths:
                 properties:
                   brd_download_link:
                     type: string
-                  srd_download_link:
+                  src_download_link:
                     type: string
         '404':
-          description: Project, BRD or SRD not found.
+          description: Project, BRD or SRC not found.
         '500':
           description: Failed to parse the stored document or create the Word file.
 
   /documentation/edit/{doc_type}/{project_id}:
     get:
-      summary: Get the generated BRD or SRD content so the frontend can edit it
+      summary: Get the generated BRD or SRC content so the frontend can edit it
       operationId: documents.get_editable_document
       parameters:
         - name: doc_type
@@ -574,7 +574,7 @@ paths:
           description: Which document to load.
           schema:
             type: string
-            enum: [BRD, SRD]
+            enum: [BRD, SRC]
         - name: project_id
           in: path
           required: true
@@ -582,7 +582,9 @@ paths:
             type: integer
       responses:
         '200':
-          description: The stored document content as JSON.
+          description: >-
+            The complete document as JSON, in document order - Document Control, Revision History,
+            Review and Sign-off and every generated section. All of it can be edited and sent back.
           content:
             application/json:
               schema:
@@ -600,14 +602,55 @@ paths:
                   content:
                     type: object
                     additionalProperties: true
+                  sections:
+                    type: array
+                    description: Same data as content, as an ordered array (key, type, value).
+                    items:
+                      type: object
+                      properties:
+                        key:
+                          type: string
+                        type:
+                          type: string
+                          enum: [text, list, object]
+                        value: {}
+                  diagrams:
+                    type: array
+                    description: >
+                      SRC only. Diagrams appended to the Word file. Each diagram includes
+                      an editable "blocks" array so the frontend can edit only the block
+                      content (not the whole diagram structure) and send it back on PUT.
+                    items:
+                      type: object
+                      properties:
+                        DiagramID:
+                          type: integer
+                        DiagramType:
+                          type: string
+                        DiagramName:
+                          type: string
+                        DiagramData:
+                          type: string
+                        blocks:
+                          type: array
+                          description: Editable content blocks (edit value only).
+                          items:
+                            type: object
+                            properties:
+                              key:
+                                type: string
+                              type:
+                                type: string
+                              value:
+                                type: string
         '400':
-          description: doc_type is not BRD or SRD.
+          description: doc_type is not BRD or SRC.
         '404':
-          description: Project, BRD or SRD not found.
+          description: Project, BRD or SRC not found.
         '500':
           description: Stored document could not be read.
     put:
-      summary: Save the edited BRD or SRD and get a new Word download link
+      summary: Save the edited BRD or SRC and get a new Word download link
       operationId: documents.update_edited_document
       parameters:
         - name: doc_type
@@ -616,7 +659,7 @@ paths:
           description: Which document was edited.
           schema:
             type: string
-            enum: [BRD, SRD]
+            enum: [BRD, SRC]
         - name: project_id
           in: path
           required: true
@@ -628,15 +671,29 @@ paths:
           application/json:
             schema:
               type: object
-              required: [content]
               properties:
                 content:
                   type: object
                   additionalProperties: true
-                  description: The full edited document JSON (same structure returned by the GET call).
+                  description: >-
+                    Edited sections (same structure returned by the GET call). Sections that are not sent
+                    keep their stored value. Send a section as null to delete it.
+                    Optional if only updating diagram blocks.
+                diagrams:
+                  type: array
+                  description: >
+                    SRC only. Update only the content of diagram blocks.
+                    Send DiagramID or DiagramType plus blocks[{key,value}] (or DiagramData).
+                  items:
+                    type: object
+                    additionalProperties: true
+                replace:
+                  type: boolean
+                  default: false
+                  description: If true, the stored document is replaced completely by content.
       responses:
         '200':
-          description: Edited document saved and Word file rebuilt.
+          description: Edited document (and optional diagram blocks) saved and Word file rebuilt.
           content:
             application/json:
               schema:
@@ -650,10 +707,20 @@ paths:
                     type: string
                   download_link:
                     type: string
+                  content:
+                    type: object
+                    additionalProperties: true
+                    description: The complete saved document (same shape as the GET call).
+                  sections:
+                    type: array
+                    description: Ordered sections for frontend user view / editor.
+                  diagrams:
+                    type: array
+                    description: SRC only. Updated diagrams with editable blocks.
         '400':
           description: Invalid doc_type or missing/empty content.
         '404':
-          description: Project, BRD or SRD not found.
+          description: Project, BRD or SRC not found.
         '500':
           description: Failed to create the Word file or save the document.
 
