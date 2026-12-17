@@ -5,6 +5,7 @@ import os
 import json
 import shutil
 import re
+import threading
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_PARAGRAPH_ALIGNMENT
@@ -58,11 +59,50 @@ with open("./files/questions_converted.json", "r", encoding="utf-8") as f:
 class TruncatedError(RuntimeError):
     pass
 
+# USD per 1M tokens: (input, cached input, output). Used ONLY for the cost estimate in the logs / API response.
+_PRICES = {
+    "gpt-4o-mini": (2.50, 1.25, 10.00),
+    "gpt-4o-mini": (0.15, 0.075, 0.60),
+    "gpt-4.1": (2.00, 0.50, 8.00),
+    "gpt-4.1-mini": (0.40, 0.10, 1.60),
+    "gpt-4.1-nano": (0.10, 0.025, 0.40),
+}
+_usage_lock = threading.Lock()
+_usage = {"usd": 0.0, "calls": 0, "in": 0, "cached": 0, "out": 0}
+
+
+def reset_usage():
+    with _usage_lock:
+        _usage.update(usd=0.0, calls=0, **{"in": 0, "cached": 0, "out": 0})
+
+
+def get_usage():
+    with _usage_lock:
+        return {"estimated_cost_usd": round(_usage["usd"], 4), "llm_calls": _usage["calls"],
+                "input_tokens": _usage["in"], "cached_input_tokens": _usage["cached"],
+                "output_tokens": _usage["out"]}
+
+
+def _price_for(model):
+    keys = [k for k in _PRICES if model == k or model.startswith(k + "-")]
+    return _PRICES[max(keys, key=len)] if keys else None
+
+
 def _log_usage(response, model):
     u = response.usage
-    cached = getattr(getattr(u, "prompt_tokens_details", None), "cached_tokens", 0)
+    cached = getattr(getattr(u, "prompt_tokens_details", None), "cached_tokens", 0) or 0
+    usd = 0.0
+    price = _price_for(model or "")
+    if price:
+        usd = ((u.prompt_tokens - cached) * price[0] + cached * price[1] + u.completion_tokens * price[2]) / 1_000_000
+    with _usage_lock:
+        _usage["usd"] += usd
+        _usage["calls"] += 1
+        _usage["in"] += u.prompt_tokens
+        _usage["cached"] += cached
+        _usage["out"] += u.completion_tokens
     print(f"[LLM] model={model} in={u.prompt_tokens} cached={cached} "
-          f"out={u.completion_tokens} finish={response.choices[0].finish_reason}")
+          f"out={u.completion_tokens} finish={response.choices[0].finish_reason} ~${usd:.4f}")
     
 def openai_json_response(prompt, model="gpt-4o-mini", temperature=0.3, max_tokens=6000):
     """Always returns valid JSON string. Use for BRD / SRC / analysis."""

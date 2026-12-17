@@ -1546,15 +1546,18 @@ Optional environment variables (all have defaults)
   DOC_MODEL=gpt-4o   DOC_FAST_MODEL=gpt-4o-mini   DOC_TARGET_SCORE=95
   DOC_MAX_REVISION_ROUNDS=2   DOC_LLM_REVIEW=1   DOC_MAX_WORKERS=4
 """
+import hashlib
 import json
 import logging
 import os
 import re
 import tempfile
+import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from services_v2 import openai_response, openai_json_response, TruncatedError
+from services_v2 import (openai_response, openai_json_response, TruncatedError,
+                         reset_usage, get_usage)
 from flask import Blueprint, request, jsonify, url_for, Response, send_file
 
 from models import db, Project, Documentation, Conversation, SystemArchitectureDiagram
@@ -1571,6 +1574,10 @@ TARGET_SCORE = int(os.getenv("DOC_TARGET_SCORE", "95"))
 MAX_ROUNDS = int(os.getenv("DOC_MAX_REVISION_ROUNDS", "2"))
 LLM_REVIEW = os.getenv("DOC_LLM_REVIEW", "1") != "0"
 MAX_WORKERS = int(os.getenv("DOC_MAX_WORKERS", "4"))
+# model for the AI reviewer whose findings drive a rewrite (default = same as before)
+REVIEW_MODEL = os.getenv("DOC_REVIEW_MODEL", DOC_MODEL)
+# the review of the LAST round is only a report (nothing is rewritten after it) -> cheap model
+REPORT_REVIEW_MODEL = os.getenv("DOC_REPORT_REVIEW_MODEL", FAST_MODEL)
 
 # Cloud Run: only /tmp is writable (and it is per-instance and temporary)
 TEMP_DIR = tempfile.gettempdir()
@@ -1620,6 +1627,13 @@ def _ask_json(prompt, model=None, max_tokens=12000, temperature=0.2, retries=3):
             last = exc
             logger.warning("JSON call failed (attempt %s/%s): %s", attempt, retries, exc)
     raise RuntimeError(f"AI call failed after {retries} attempts: {last}")
+
+
+def _jd(obj, **kw):
+    """json.dumps without padding spaces: identical content, ~5-10% fewer prompt tokens."""
+    kw.setdefault("ensure_ascii", False)
+    kw.setdefault("separators", (",", ":"))
+    return json.dumps(obj, **kw)
 
 
 def _norm_key(s):
@@ -1815,7 +1829,7 @@ You are a principal business/systems analyst writing the {label} for the project
 (client: {project.ClientName}). The document must be complete, precise and ready for client sign-off.
 TASK: {task}
 {extra}
-Return a JSON object with EXACTLY these top-level keys, in this order: {json.dumps(keys)}
+Return a JSON object with EXACTLY these top-level keys, in this order: {_jd(keys)}
 Section formats:
 {_spec_lines(spec, keys)}
 """
@@ -1960,7 +1974,7 @@ def _generate_brd(project, brief, context):
     for k, v in _pick(part_a, keys).items():
         content[k] = _coerce(v, BRD_SPEC[k][0])
 
-    objectives = json.dumps(content.get("Business Objectives", []), ensure_ascii=False)
+    objectives = _jd(content.get("Business Objectives", []), ensure_ascii=False)
     extra_b = (
         f"Objectives already defined (link to them with 'Linked Objective'):\n{objectives}\n"
         f"Write between {lo} and {hi} Business Requirements. Cover EVERY feature in the brief (merge only tiny ones), plus "
@@ -1988,8 +2002,8 @@ def _generate_brd(project, brief, context):
 def _generate_src(project, brief, context, brd):
     br_list = [{"ID": b.get("ID"), "Requirement": b.get("Requirement"), "Priority": b.get("Priority")}
                for b in _dicts(brd.get("Business Requirements"))]
-    br_json = json.dumps(br_list, ensure_ascii=False)
-    brd_digest = json.dumps({k: brd.get(k) for k in ("Business Objectives", "Scope", "Stakeholders",
+    br_json = _jd(br_list, ensure_ascii=False)
+    brd_digest = _jd({k: brd.get(k) for k in ("Business Objectives", "Scope", "Stakeholders",
                                                      "Business Rules", "Constraints") if k in brd}, ensure_ascii=False)
     label = "Software Requirements Document"
     content = {"Document Control": _doc_control(project, "SRC")}
@@ -2018,7 +2032,7 @@ TASK: src_plan
 Business requirements:
 {br_json}
 PROJECT BRIEF:
-{json.dumps(brief, ensure_ascii=False)}
+{_jd(brief, ensure_ascii=False)}
 Return ONLY JSON: {{"modules":[{{"Module":str,"Summary":str,"Covers BR":["BR-001"],"Target FR Count":int (3-5)}}]}}"""
         return "plan", _ask_json(prompt, max_tokens=4000)
 
@@ -2056,9 +2070,9 @@ Return ONLY JSON: {{"modules":[{{"Module":str,"Summary":str,"Covers BR":["BR-001
         lo, hi = max(3, min(target, 5)), max(4, min(target, 5) + 2)
         extra = (
             f'MODULE: "{module["Module"]}" - {module.get("Summary", "")}\n'
-            f"Other modules (do not duplicate their functions): {json.dumps([n for n in module_names if n != module['Module']])}\n"
-            f"User roles available: {json.dumps(roles)}\n"
-            f"Business requirements this module must satisfy:\n{json.dumps(covers, ensure_ascii=False)}\n"
+            f"Other modules (do not duplicate their functions): {_jd([n for n in module_names if n != module['Module']])}\n"
+            f"User roles available: {_jd(roles)}\n"
+            f"Business requirements this module must satisfy:\n{_jd(covers, ensure_ascii=False)}\n"
             f"Write {lo} to {hi} functional requirements. Each one is atomic and testable and covers normal flow, validation, "
             "error handling and a negative case. Set 'Module' to the module name and 'Related BR' to the BR ids it satisfies "
             "(only ids listed above)."
@@ -2080,13 +2094,13 @@ Return ONLY JSON: {{"modules":[{{"Module":str,"Summary":str,"Covers BR":["BR-001
     fr_titles = [f"{fr.get('Module')}: {fr.get('Title')}" for fr in content["Functional Requirements"]]
 
     def matrix():
-        extra = (f"User roles (use EXACTLY these as column names): {json.dumps(roles)}\n"
-                 f"Functional requirement titles to cover:\n{json.dumps(fr_titles)}")
+        extra = (f"User roles (use EXACTLY these as column names): {_jd(roles)}\n"
+                 f"Functional requirement titles to cover:\n{_jd(fr_titles)}")
         return "matrix", _ask_json(_section_prompt("src_matrix", label, project, ["Role-Based Access Matrix"],
                                                    SRC_SPEC, brief, context, extra), max_tokens=8000)
 
     def issues():
-        extra = f"Assumptions in the BRD:\n{json.dumps(brd.get('Assumptions', []), ensure_ascii=False)}"
+        extra = f"Assumptions in the BRD:\n{_jd(brd.get('Assumptions', []), ensure_ascii=False)}"
         return "issues", _ask_json(_section_prompt("src_open_issues", label, project, ["Open Issues"],
                                                    SRC_SPEC, brief, context, extra), max_tokens=3000)
 
@@ -2328,7 +2342,7 @@ def _score_src(c, brief, brd):
 # ======================================================================
 # 8. AI reviewer (second opinion on clarity, testability, consistency)
 # ======================================================================
-def _llm_review(doc_type, content):
+def _llm_review(doc_type, content, model=None):
     label = "Business Requirements Document" if doc_type == "BRD" else "Software Requirements Document"
     prompt = f"""You are a strict requirements-quality auditor (IEEE 29148 / BABOK). Review this {label}.
 TASK: review
@@ -2341,9 +2355,9 @@ Return ONLY JSON: {{"completeness":int,"clarity":int,"testability":int,"consiste
 "issues":[{{"section":str,"item_id":str,"problem":str,"fix":str}}]}}
 
 DOCUMENT:
-{json.dumps(content, ensure_ascii=False)}"""
+{_jd(content, ensure_ascii=False)}"""
     try:
-        data = _ask_json(prompt, model=DOC_MODEL, max_tokens=3000, temperature=0)
+        data = _ask_json(prompt, model=model or REVIEW_MODEL, max_tokens=3000, temperature=0)
         dims = ("completeness", "clarity", "testability", "consistency", "traceability")
         score = sum(max(0, min(20, int(data.get(d, 0)))) for d in dims)
         issues = []
@@ -2364,7 +2378,7 @@ CHUNK = 6
 
 
 def _brief_short(brief):
-    return json.dumps(brief, ensure_ascii=False)
+    return _jd(brief, ensure_ascii=False)
 
 
 def _revise_prompt(doc_type, section, spec_text, brief, body, issues_text, mode):
@@ -2409,7 +2423,7 @@ def _revise_section(doc_type, content, section, issues, brief, spec, extra_conte
         if need > 0:
             existing = [_flat(it)[:80] for it in current]
             prompt = _revise_prompt(doc_type, section, spec_text, brief, extra_context +
-                                    f"\nEXISTING ITEMS (do not repeat): {json.dumps(existing)}", issues_text, "add") + \
+                                    f"\nEXISTING ITEMS (do not repeat): {_jd(existing)}", issues_text, "add") + \
                 f'\nReturn JSON: {{"items": [ ... at least {need + 1} NEW items in the required format ... ]}}'
             data = _ask_json(prompt)
             new_items = _dicts(_coerce(data.get("items"), "list"))
@@ -2426,7 +2440,7 @@ def _revise_section(doc_type, content, section, issues, brief, spec, extra_conte
         idxs = sorted(targets)
         chunks = [idxs[n:n + CHUNK] for n in range(0, len(idxs), CHUNK)][:3]
         for chunk in chunks:
-            body = "CURRENT ITEMS:\n" + json.dumps([current[i] for i in chunk], ensure_ascii=False)
+            body = "CURRENT ITEMS:\n" + _jd([current[i] for i in chunk], ensure_ascii=False)
             notes = "\n".join(f"- item {n + 1}: " + " | ".join(targets[i]) for n, i in enumerate(chunk))
             prompt = _revise_prompt(doc_type, section, spec_text, brief, body, notes, "fix") + \
                 f'\nReturn JSON: {{"items": [ exactly {len(chunk)} improved items, same order, same IDs ]}}'
@@ -2438,7 +2452,7 @@ def _revise_section(doc_type, content, section, issues, brief, spec, extra_conte
         return section, new_list
 
     # dict / string section -> rewrite it whole
-    body = "CURRENT CONTENT:\n" + json.dumps(current, ensure_ascii=False)
+    body = "CURRENT CONTENT:\n" + _jd(current, ensure_ascii=False)
     prompt = _revise_prompt(doc_type, section, spec_text, brief, body, issues_text, "fix") + \
         f'\nReturn JSON: {{"{section}": <complete improved section in the required format>}}'
     data = _ask_json(prompt)
@@ -2480,7 +2494,10 @@ def _improve(doc_type, content, brief, finalize, score_fn, spec, extra_context="
         det, issues = score_fn(content)
         llm, llm_issues = None, []
         if det >= TARGET_SCORE and LLM_REVIEW:
-            llm, llm_issues = _llm_review(doc_type, content)
+            # In the last round nothing is rewritten after the review, so it only feeds the report:
+            # use the cheap model there. Earlier rounds drive real rewrites -> keep the strong reviewer.
+            llm, llm_issues = _llm_review(
+                doc_type, content, model=REPORT_REVIEW_MODEL if round_no == MAX_ROUNDS else REVIEW_MODEL)
         final = det if llm is None else round(0.6 * det + 0.4 * llm)
         # a document only passes when it scores >= target AND has no structural gaps
         # (missing sections / missing items / placeholders) and at most 2 broken items
@@ -2513,7 +2530,7 @@ def generate_quality_documents(project, context):
         "BRD", brd, brief, _finalize_brd, lambda c: _score_brd(c, brief), BRD_SPEC)
 
     src = _generate_src(project, brief, context, brd)
-    br_ctx = "BUSINESS REQUIREMENTS (valid ids for 'Related BR'):\n" + json.dumps(
+    br_ctx = "BUSINESS REQUIREMENTS (valid ids for 'Related BR'):\n" + _jd(
         [{"ID": b.get("ID"), "Requirement": b.get("Requirement")} for b in _dicts(brd.get("Business Requirements"))],
         ensure_ascii=False)
     src, src_report = _improve(
@@ -2591,8 +2608,13 @@ def _append_requirement_message(project_id, message):
         qa_list = []
         conversation = Conversation(project_id=project_id, conversation_data={"conversation": []})
         db.session.add(conversation)
-    qa_list.append({"Q": "User requirement message", "A": message})
-    conversation.conversation_data = {"conversation": qa_list}
+    # never store the same requirement text twice (re-submits would otherwise grow every later prompt)
+    if not any(qa.get("Q") == "User requirement message" and (qa.get("A") or "").strip() == message
+               for qa in qa_list):
+        qa_list.append({"Q": "User requirement message", "A": message})
+    data = dict(conversation.conversation_data or {})   # keep other keys such as doc_meta
+    data["conversation"] = qa_list
+    conversation.conversation_data = data
     db.session.commit()
 
 
@@ -2657,6 +2679,61 @@ def _build_word_file(doc_type, content, project, diagrams=None):
 #     POST /requirements-intake/<project_id>
 #     Body: {"message": "...", "force_generate": false}
 # ======================================================================
+def _ctx_hash(context):
+    return hashlib.sha256((context or "").encode("utf-8")).hexdigest()
+
+
+def _store_doc_meta(project_id, ctx_hash, quality):
+    """Remember which conversation text the saved BRD/SRC were generated from."""
+    conv = Conversation.query.filter_by(project_id=project_id).first()
+    if not conv:
+        return
+    data = dict(conv.conversation_data or {})
+    data["doc_meta"] = {"hash": ctx_hash, "quality": quality,
+                        "generated_at": datetime.now().isoformat(timespec="seconds")}
+    conv.conversation_data = data
+    db.session.commit()
+
+
+def _reuse_saved_documents(project, user_message):
+    """Zero-cost path. If this exact message is already part of the saved conversation AND the saved BRD/SRC
+    were generated from exactly that conversation, return the SAVED documents (including any edits the user
+    made in the editor) instead of paying for a full regeneration. Returns a Flask response or None."""
+    conv = Conversation.query.filter_by(project_id=project.ProjectID).first()
+    cd = (conv.conversation_data if conv else None) or {}
+    qa = cd.get("conversation") or []
+    if not any((x.get("A") or "").strip() == user_message for x in qa if isinstance(x, dict)):
+        return None
+    meta = cd.get("doc_meta") or {}
+    if meta.get("hash") != _ctx_hash(get_project_context(project.ProjectID)):
+        return None
+    docs = {}
+    for doc_type in ("BRD", "SRC"):
+        row = Documentation.query.filter_by(ProjectID=project.ProjectID, DocumentType=doc_type).first()
+        if not row or not row.DocumentContent:
+            return None
+        try:
+            docs[doc_type] = json.loads(row.DocumentContent)
+        except Exception:  # noqa: BLE001
+            return None
+    logger.info("requirements-intake: project %s unchanged -> returned saved documents (no AI cost)", project.ProjectID)
+    return jsonify({
+        "status": "documents_generated",
+        "message": "BRD and SRC are already generated for this requirement text - returned the saved versions "
+                   "(no new AI cost). Send \"regenerate\": true to rebuild them from scratch.",
+        "reused": True,
+        "summary_of_understanding": None,
+        "quality": meta.get("quality"),
+        "usage": {"estimated_cost_usd": 0.0, "llm_calls": 0},
+        "brd": docs["BRD"],
+        "src": docs["SRC"],
+    }), 200
+
+
+_INTAKE_BUSY = set()
+_INTAKE_BUSY_LOCK = threading.Lock()
+
+
 @documents_blueprint.route('/requirements-intake/<int:project_id>', methods=['POST'])
 def requirements_intake(project_id):
     project = Project.query.get(project_id)
@@ -2666,9 +2743,34 @@ def requirements_intake(project_id):
     data = request.get_json(silent=True) or {}
     user_message = (data.get("message") or "").strip()
     force_generate = bool(data.get("force_generate", False))
+    regenerate = bool(data.get("regenerate", False))
     if not user_message:
         return jsonify({"error": "Please provide a 'message' field with your requirements"}), 400
 
+    if not regenerate:
+        reused = _reuse_saved_documents(project, user_message)
+        if reused is not None:
+            return reused
+
+    # one generation per project at a time: a double click / client retry / proxy timeout-retry would
+    # otherwise start a second, fully paid generation while the first one is still running
+    with _INTAKE_BUSY_LOCK:
+        if project_id in _INTAKE_BUSY:
+            return jsonify({
+                "status": "generation_in_progress",
+                "message": "The documents for this project are still being generated. Please wait - "
+                           "do not resend; fetch them with GET /documentation/edit/BRD/{id} once finished."
+            }), 409
+        _INTAKE_BUSY.add(project_id)
+    try:
+        reset_usage()
+        return _requirements_intake_impl(project, project_id, user_message, force_generate)
+    finally:
+        with _INTAKE_BUSY_LOCK:
+            _INTAKE_BUSY.discard(project_id)
+
+
+def _requirements_intake_impl(project, project_id, user_message, force_generate):
     existing_context = get_project_context(project_id)
     analysis = {"enough_information": True, "summary_of_understanding": None}
 
@@ -2736,14 +2838,20 @@ Rules:
     _save_document(project, "BRD", brd_content)
     _save_document(project, "SRC", src_content)
     db.session.commit()
+    _store_doc_meta(project_id, _ctx_hash(full_context), quality)
 
     generate_diagrams(project, full_context)
+
+    usage = get_usage()
+    logger.info("requirements-intake project %s done: ~$%s over %s LLM calls",
+                project_id, usage["estimated_cost_usd"], usage["llm_calls"])
 
     return jsonify({
         "status": "documents_generated",
         "message": "BRD and SRC have been generated and quality-checked.",
         "summary_of_understanding": analysis.get("summary_of_understanding"),
         "quality": quality,
+        "usage": usage,
         "brd": brd_content,
         "src": src_content
     }), 200

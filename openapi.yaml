@@ -498,6 +498,14 @@ paths:
                 message:
                   type: string
                   description: Full project requirement text.
+                force_generate:
+                  type: boolean
+                  description: Skip the "is there enough information" check and generate right away.
+                regenerate:
+                  type: boolean
+                  description: >-
+                    Rebuild BRD/SRC from scratch even if the saved documents already match this text.
+                    Overwrites edits saved through the editor. Default false (saved documents are returned for free).
       responses:
         '200':
           description: Either need_more_info (with clarifying_questions) or documents_generated (with brd and src).
@@ -533,6 +541,8 @@ paths:
           description: Missing message field.
         '404':
           description: Project not found.
+        '409':
+          description: Documents for this project are already being generated; do not resend.
         '500':
           description: Analysis or document generation failed.
 
