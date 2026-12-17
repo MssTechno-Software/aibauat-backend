@@ -11,21 +11,27 @@
 #   5. generate the SRC (traceable to the BRD ids) and run the same gate
 #   6. save both, generate diagrams, return the documents + quality report
 
-# Download (GET /documentation/BRD-SRC/<project_id>) builds both Word files.
+# Download (GET /documentation/BRD-SRC/<project_id>) returns links to both Word files.
+# Each link is built on demand from the saved JSON (GET /documentation/download/<doc_type>/<project_id>),
+# so it works on Cloud Run where local disk is temporary and per-instance.
 
 # Optional environment variables (all have defaults)
 #   DOC_MODEL=gpt-4o   DOC_FAST_MODEL=gpt-4o-mini   DOC_TARGET_SCORE=95
 #   DOC_MAX_REVISION_ROUNDS=2   DOC_LLM_REVIEW=1   DOC_MAX_WORKERS=4
 # """
+# import hashlib
 # import json
 # import logging
 # import os
 # import re
-# import shutil
+# import tempfile
+# import threading
+# import uuid
 # from concurrent.futures import ThreadPoolExecutor
 # from datetime import datetime
-# from services_v2 import openai_response, openai_json_response, TruncatedError
-# from flask import Blueprint, request, jsonify, url_for, Response
+# from services_v2 import (openai_response, openai_json_response, TruncatedError,
+#                          reset_usage, get_usage)
+# from flask import Blueprint, request, jsonify, url_for, Response, send_file
 
 # from models import db, Project, Documentation, Conversation, SystemArchitectureDiagram
 # from content import PROMPT_TEMPLATES
@@ -35,12 +41,19 @@
 # logger = logging.getLogger(__name__)
 # documents_blueprint = Blueprint('documents', __name__)
 
-# DOC_MODEL = os.getenv("DOC_MODEL", "gpt-4o")
+# DOC_MODEL = os.getenv("DOC_MODEL", "gpt-4o-mini")
 # FAST_MODEL = os.getenv("DOC_FAST_MODEL", "gpt-4o-mini")
-# TARGET_SCORE = int(os.getenv("DOC_TARGET_SCORE", "95"))
+# TARGET_SCORE = int(os.getenv("DOC_TARGET_SCORE", "80"))
 # MAX_ROUNDS = int(os.getenv("DOC_MAX_REVISION_ROUNDS", "2"))
 # LLM_REVIEW = os.getenv("DOC_LLM_REVIEW", "1") != "0"
 # MAX_WORKERS = int(os.getenv("DOC_MAX_WORKERS", "4"))
+# # model for the AI reviewer whose findings drive a rewrite (default = same as before)
+# REVIEW_MODEL = os.getenv("DOC_REVIEW_MODEL", DOC_MODEL)
+# # the review of the LAST round is only a report (nothing is rewritten after it) -> cheap model
+# REPORT_REVIEW_MODEL = os.getenv("DOC_REPORT_REVIEW_MODEL", FAST_MODEL)
+
+# # Cloud Run: only /tmp is writable (and it is per-instance and temporary)
+# TEMP_DIR = tempfile.gettempdir()
 
 
 # # ======================================================================
@@ -68,22 +81,6 @@
 #     return text
 
 
-# # def _ask_json(prompt, model=None, max_tokens=12000, temperature=0.2, retries=3):
-# #     last = None
-# #     for attempt in range(1, retries + 1):
-# #         try:
-# #             raw = openai_json_response(
-# #                 prompt, model=model or DOC_MODEL, temperature=temperature, max_tokens=max_tokens
-# #             )
-# #             data = json.loads(extract_json_only(raw))
-# #             if isinstance(data, dict) and data:
-# #                 return data
-# #             last = ValueError("model returned empty or non-object JSON")
-# #         except Exception as exc:  # noqa: BLE001
-# #             last = exc
-# #             logger.warning("JSON call failed (attempt %s/%s): %s", attempt, retries, exc)
-# #     raise RuntimeError(f"AI call failed after {retries} attempts: {last}")
-
 # def _ask_json(prompt, model=None, max_tokens=12000, temperature=0.2, retries=3):
 #     last = None
 #     for attempt in range(1, retries + 1):
@@ -103,6 +100,14 @@
 #             last = exc
 #             logger.warning("JSON call failed (attempt %s/%s): %s", attempt, retries, exc)
 #     raise RuntimeError(f"AI call failed after {retries} attempts: {last}")
+
+
+# def _jd(obj, **kw):
+#     """json.dumps without padding spaces: identical content, ~5-10% fewer prompt tokens."""
+#     kw.setdefault("ensure_ascii", False)
+#     kw.setdefault("separators", (",", ":"))
+#     return json.dumps(obj, **kw)
+
 
 # def _norm_key(s):
 #     return re.sub(r"[^a-z0-9]", "", str(s).lower())
@@ -284,23 +289,10 @@
 # def _source_block(brief, context):
 #     return (
 #         "PROJECT BRIEF (structured facts extracted from the client text):\n"
-#         #f"{json.dumps(brief, ensure_ascii=False, indent=1)}\n\n"
 #         f"{json.dumps(brief, ensure_ascii=False, separators=(',', ':'))}\n\n"
 #         f"SOURCE TEXT (verbatim from the client):\n{context}\n"
 #     )
 
-
-# # def _section_prompt(task, label, project, keys, spec, brief, context, extra=""):
-# #     return f"""You are a principal business/systems analyst writing the {label} for the project "{project.ProjectName}"
-# # (client: {project.ClientName}). The document must be complete, precise and ready for client sign-off.
-# # TASK: {task}
-# # {_RULES}
-# # {_source_block(brief, context)}
-# # {extra}
-# # Return a JSON object with EXACTLY these top-level keys, in this order: {json.dumps(keys)}
-# # Section formats:
-# # {_spec_lines(spec, keys)}
-# # """
 
 # def _section_prompt(task, label, project, keys, spec, brief, context, extra=""):
 #     return f"""{_RULES}
@@ -310,7 +302,7 @@
 # (client: {project.ClientName}). The document must be complete, precise and ready for client sign-off.
 # TASK: {task}
 # {extra}
-# Return a JSON object with EXACTLY these top-level keys, in this order: {json.dumps(keys)}
+# Return a JSON object with EXACTLY these top-level keys, in this order: {_jd(keys)}
 # Section formats:
 # {_spec_lines(spec, keys)}
 # """
@@ -455,7 +447,7 @@
 #     for k, v in _pick(part_a, keys).items():
 #         content[k] = _coerce(v, BRD_SPEC[k][0])
 
-#     objectives = json.dumps(content.get("Business Objectives", []), ensure_ascii=False)
+#     objectives = _jd(content.get("Business Objectives", []), ensure_ascii=False)
 #     extra_b = (
 #         f"Objectives already defined (link to them with 'Linked Objective'):\n{objectives}\n"
 #         f"Write between {lo} and {hi} Business Requirements. Cover EVERY feature in the brief (merge only tiny ones), plus "
@@ -483,8 +475,8 @@
 # def _generate_src(project, brief, context, brd):
 #     br_list = [{"ID": b.get("ID"), "Requirement": b.get("Requirement"), "Priority": b.get("Priority")}
 #                for b in _dicts(brd.get("Business Requirements"))]
-#     br_json = json.dumps(br_list, ensure_ascii=False)
-#     brd_digest = json.dumps({k: brd.get(k) for k in ("Business Objectives", "Scope", "Stakeholders",
+#     br_json = _jd(br_list, ensure_ascii=False)
+#     brd_digest = _jd({k: brd.get(k) for k in ("Business Objectives", "Scope", "Stakeholders",
 #                                                      "Business Rules", "Constraints") if k in brd}, ensure_ascii=False)
 #     label = "Software Requirements Document"
 #     content = {"Document Control": _doc_control(project, "SRC")}
@@ -513,7 +505,7 @@
 # Business requirements:
 # {br_json}
 # PROJECT BRIEF:
-# {json.dumps(brief, ensure_ascii=False)}
+# {_jd(brief, ensure_ascii=False)}
 # Return ONLY JSON: {{"modules":[{{"Module":str,"Summary":str,"Covers BR":["BR-001"],"Target FR Count":int (3-5)}}]}}"""
 #         return "plan", _ask_json(prompt, max_tokens=4000)
 
@@ -551,9 +543,9 @@
 #         lo, hi = max(3, min(target, 5)), max(4, min(target, 5) + 2)
 #         extra = (
 #             f'MODULE: "{module["Module"]}" - {module.get("Summary", "")}\n'
-#             f"Other modules (do not duplicate their functions): {json.dumps([n for n in module_names if n != module['Module']])}\n"
-#             f"User roles available: {json.dumps(roles)}\n"
-#             f"Business requirements this module must satisfy:\n{json.dumps(covers, ensure_ascii=False)}\n"
+#             f"Other modules (do not duplicate their functions): {_jd([n for n in module_names if n != module['Module']])}\n"
+#             f"User roles available: {_jd(roles)}\n"
+#             f"Business requirements this module must satisfy:\n{_jd(covers, ensure_ascii=False)}\n"
 #             f"Write {lo} to {hi} functional requirements. Each one is atomic and testable and covers normal flow, validation, "
 #             "error handling and a negative case. Set 'Module' to the module name and 'Related BR' to the BR ids it satisfies "
 #             "(only ids listed above)."
@@ -575,13 +567,13 @@
 #     fr_titles = [f"{fr.get('Module')}: {fr.get('Title')}" for fr in content["Functional Requirements"]]
 
 #     def matrix():
-#         extra = (f"User roles (use EXACTLY these as column names): {json.dumps(roles)}\n"
-#                  f"Functional requirement titles to cover:\n{json.dumps(fr_titles)}")
+#         extra = (f"User roles (use EXACTLY these as column names): {_jd(roles)}\n"
+#                  f"Functional requirement titles to cover:\n{_jd(fr_titles)}")
 #         return "matrix", _ask_json(_section_prompt("src_matrix", label, project, ["Role-Based Access Matrix"],
 #                                                    SRC_SPEC, brief, context, extra), max_tokens=8000)
 
 #     def issues():
-#         extra = f"Assumptions in the BRD:\n{json.dumps(brd.get('Assumptions', []), ensure_ascii=False)}"
+#         extra = f"Assumptions in the BRD:\n{_jd(brd.get('Assumptions', []), ensure_ascii=False)}"
 #         return "issues", _ask_json(_section_prompt("src_open_issues", label, project, ["Open Issues"],
 #                                                    SRC_SPEC, brief, context, extra), max_tokens=3000)
 
@@ -823,7 +815,7 @@
 # # ======================================================================
 # # 8. AI reviewer (second opinion on clarity, testability, consistency)
 # # ======================================================================
-# def _llm_review(doc_type, content):
+# def _llm_review(doc_type, content, model=None):
 #     label = "Business Requirements Document" if doc_type == "BRD" else "Software Requirements Document"
 #     prompt = f"""You are a strict requirements-quality auditor (IEEE 29148 / BABOK). Review this {label}.
 # TASK: review
@@ -836,9 +828,9 @@
 # "issues":[{{"section":str,"item_id":str,"problem":str,"fix":str}}]}}
 
 # DOCUMENT:
-# {json.dumps(content, ensure_ascii=False)}"""
+# {_jd(content, ensure_ascii=False)}"""
 #     try:
-#         data = _ask_json(prompt, model=DOC_MODEL, max_tokens=3000, temperature=0)
+#         data = _ask_json(prompt, model=model or REVIEW_MODEL, max_tokens=3000, temperature=0)
 #         dims = ("completeness", "clarity", "testability", "consistency", "traceability")
 #         score = sum(max(0, min(20, int(data.get(d, 0)))) for d in dims)
 #         issues = []
@@ -859,7 +851,7 @@
 
 
 # def _brief_short(brief):
-#     return json.dumps(brief, ensure_ascii=False)
+#     return _jd(brief, ensure_ascii=False)
 
 
 # def _revise_prompt(doc_type, section, spec_text, brief, body, issues_text, mode):
@@ -904,7 +896,7 @@
 #         if need > 0:
 #             existing = [_flat(it)[:80] for it in current]
 #             prompt = _revise_prompt(doc_type, section, spec_text, brief, extra_context +
-#                                     f"\nEXISTING ITEMS (do not repeat): {json.dumps(existing)}", issues_text, "add") + \
+#                                     f"\nEXISTING ITEMS (do not repeat): {_jd(existing)}", issues_text, "add") + \
 #                 f'\nReturn JSON: {{"items": [ ... at least {need + 1} NEW items in the required format ... ]}}'
 #             data = _ask_json(prompt)
 #             new_items = _dicts(_coerce(data.get("items"), "list"))
@@ -921,7 +913,7 @@
 #         idxs = sorted(targets)
 #         chunks = [idxs[n:n + CHUNK] for n in range(0, len(idxs), CHUNK)][:3]
 #         for chunk in chunks:
-#             body = "CURRENT ITEMS:\n" + json.dumps([current[i] for i in chunk], ensure_ascii=False)
+#             body = "CURRENT ITEMS:\n" + _jd([current[i] for i in chunk], ensure_ascii=False)
 #             notes = "\n".join(f"- item {n + 1}: " + " | ".join(targets[i]) for n, i in enumerate(chunk))
 #             prompt = _revise_prompt(doc_type, section, spec_text, brief, body, notes, "fix") + \
 #                 f'\nReturn JSON: {{"items": [ exactly {len(chunk)} improved items, same order, same IDs ]}}'
@@ -933,7 +925,7 @@
 #         return section, new_list
 
 #     # dict / string section -> rewrite it whole
-#     body = "CURRENT CONTENT:\n" + json.dumps(current, ensure_ascii=False)
+#     body = "CURRENT CONTENT:\n" + _jd(current, ensure_ascii=False)
 #     prompt = _revise_prompt(doc_type, section, spec_text, brief, body, issues_text, "fix") + \
 #         f'\nReturn JSON: {{"{section}": <complete improved section in the required format>}}'
 #     data = _ask_json(prompt)
@@ -975,7 +967,10 @@
 #         det, issues = score_fn(content)
 #         llm, llm_issues = None, []
 #         if det >= TARGET_SCORE and LLM_REVIEW:
-#             llm, llm_issues = _llm_review(doc_type, content)
+#             # In the last round nothing is rewritten after the review, so it only feeds the report:
+#             # use the cheap model there. Earlier rounds drive real rewrites -> keep the strong reviewer.
+#             llm, llm_issues = _llm_review(
+#                 doc_type, content, model=REPORT_REVIEW_MODEL if round_no == MAX_ROUNDS else REVIEW_MODEL)
 #         final = det if llm is None else round(0.6 * det + 0.4 * llm)
 #         # a document only passes when it scores >= target AND has no structural gaps
 #         # (missing sections / missing items / placeholders) and at most 2 broken items
@@ -1008,7 +1003,7 @@
 #         "BRD", brd, brief, _finalize_brd, lambda c: _score_brd(c, brief), BRD_SPEC)
 
 #     src = _generate_src(project, brief, context, brd)
-#     br_ctx = "BUSINESS REQUIREMENTS (valid ids for 'Related BR'):\n" + json.dumps(
+#     br_ctx = "BUSINESS REQUIREMENTS (valid ids for 'Related BR'):\n" + _jd(
 #         [{"ID": b.get("ID"), "Requirement": b.get("Requirement")} for b in _dicts(brd.get("Business Requirements"))],
 #         ensure_ascii=False)
 #     src, src_report = _improve(
@@ -1086,8 +1081,13 @@
 #         qa_list = []
 #         conversation = Conversation(project_id=project_id, conversation_data={"conversation": []})
 #         db.session.add(conversation)
-#     qa_list.append({"Q": "User requirement message", "A": message})
-#     conversation.conversation_data = {"conversation": qa_list}
+#     # never store the same requirement text twice (re-submits would otherwise grow every later prompt)
+#     if not any(qa.get("Q") == "User requirement message" and (qa.get("A") or "").strip() == message
+#                for qa in qa_list):
+#         qa_list.append({"Q": "User requirement message", "A": message})
+#     data = dict(conversation.conversation_data or {})   # keep other keys such as doc_meta
+#     data["conversation"] = qa_list
+#     conversation.conversation_data = data
 #     db.session.commit()
 
 
@@ -1095,11 +1095,118 @@
 #     return re.sub(r"[^A-Za-z0-9_-]+", "_", text or "project").strip("_") or "project"
 
 
+# def _clean_doc_type(doc_type):
+#     doc_type = (doc_type or "").strip().upper()
+#     return doc_type if doc_type in ("BRD", "SRC") else None
+
+
+# def _find_document(doc_type_raw, project_id):
+#     """Shared lookup used by GET / PUT / download.
+#     Returns (project, doc, doc_type, error_response). error_response is None on success.
+#     Every failure has its own message so you can see exactly what was received."""
+#     doc_type = _clean_doc_type(doc_type_raw)
+#     if not doc_type:
+#         return None, None, None, (jsonify({
+#             "error": "doc_type must be BRD or SRC",
+#             "received": doc_type_raw}), 400)
+
+#     project = Project.query.get(project_id)
+#     if not project:
+#         return None, None, doc_type, (jsonify({
+#             "error": "Project not found",
+#             "project_id": project_id}), 404)
+
+#     doc = Documentation.query.filter_by(ProjectID=project_id, DocumentType=doc_type).first()
+#     if not doc:
+#         existing = [d.DocumentType for d in Documentation.query.filter_by(ProjectID=project_id).all()]
+#         logger.warning("Document lookup failed: project=%s type=%s existing=%s", project_id, doc_type, existing)
+#         return project, None, doc_type, (jsonify({
+#             "error": f"{doc_type} not found for project {project_id}. Run requirements-intake first.",
+#             "project_id": project_id,
+#             "doc_type": doc_type,
+#             "existing_documents": existing}), 404)
+#     return project, doc, doc_type, None
+
+
+# def _diagrams_for_docx(project_id):
+#     """Simple {DiagramType, DiagramData} list, as build_document expects."""
+#     return [
+#         {"DiagramType": d.DiagramType, "DiagramData": d.DiagramData}
+#         for d in SystemArchitectureDiagram.query.filter_by(ProjectID=project_id).all()
+#     ]
+
+
+# def _build_word_file(doc_type, content, project, diagrams=None):
+#     """Builds the .docx in a unique folder under /tmp (safe on Cloud Run).
+#     Returns (file_path, file_name)."""
+#     file_name = f"{doc_type}_{_safe_name(project.ProjectName)}_{project.ProjectID}.docx"
+#     work_dir = os.path.join(TEMP_DIR, f"docs_{uuid.uuid4().hex}")
+#     os.makedirs(work_dir, exist_ok=True)
+#     file_path = os.path.join(work_dir, file_name)
+#     build_document(doc_type, content, project, file_path, diagrams=diagrams)
+#     return file_path, file_name
+
+
 # # ======================================================================
 # # 13. ENDPOINT 1 - requirements intake
 # #     POST /requirements-intake/<project_id>
 # #     Body: {"message": "...", "force_generate": false}
 # # ======================================================================
+# def _ctx_hash(context):
+#     return hashlib.sha256((context or "").encode("utf-8")).hexdigest()
+
+
+# def _store_doc_meta(project_id, ctx_hash, quality):
+#     """Remember which conversation text the saved BRD/SRC were generated from."""
+#     conv = Conversation.query.filter_by(project_id=project_id).first()
+#     if not conv:
+#         return
+#     data = dict(conv.conversation_data or {})
+#     data["doc_meta"] = {"hash": ctx_hash, "quality": quality,
+#                         "generated_at": datetime.now().isoformat(timespec="seconds")}
+#     conv.conversation_data = data
+#     db.session.commit()
+
+
+# def _reuse_saved_documents(project, user_message):
+#     """Zero-cost path. If this exact message is already part of the saved conversation AND the saved BRD/SRC
+#     were generated from exactly that conversation, return the SAVED documents (including any edits the user
+#     made in the editor) instead of paying for a full regeneration. Returns a Flask response or None."""
+#     conv = Conversation.query.filter_by(project_id=project.ProjectID).first()
+#     cd = (conv.conversation_data if conv else None) or {}
+#     qa = cd.get("conversation") or []
+#     if not any((x.get("A") or "").strip() == user_message for x in qa if isinstance(x, dict)):
+#         return None
+#     meta = cd.get("doc_meta") or {}
+#     if meta.get("hash") != _ctx_hash(get_project_context(project.ProjectID)):
+#         return None
+#     docs = {}
+#     for doc_type in ("BRD", "SRC"):
+#         row = Documentation.query.filter_by(ProjectID=project.ProjectID, DocumentType=doc_type).first()
+#         if not row or not row.DocumentContent:
+#             return None
+#         try:
+#             docs[doc_type] = json.loads(row.DocumentContent)
+#         except Exception:  # noqa: BLE001
+#             return None
+#     logger.info("requirements-intake: project %s unchanged -> returned saved documents (no AI cost)", project.ProjectID)
+#     return jsonify({
+#         "status": "documents_generated",
+#         "message": "BRD and SRC are already generated for this requirement text - returned the saved versions "
+#                    "(no new AI cost). Send \"regenerate\": true to rebuild them from scratch.",
+#         "reused": True,
+#         "summary_of_understanding": None,
+#         "quality": meta.get("quality"),
+#         "usage": {"estimated_cost_usd": 0.0, "llm_calls": 0},
+#         "brd": docs["BRD"],
+#         "src": docs["SRC"],
+#     }), 200
+
+
+# _INTAKE_BUSY = set()
+# _INTAKE_BUSY_LOCK = threading.Lock()
+
+
 # @documents_blueprint.route('/requirements-intake/<int:project_id>', methods=['POST'])
 # def requirements_intake(project_id):
 #     project = Project.query.get(project_id)
@@ -1109,9 +1216,34 @@
 #     data = request.get_json(silent=True) or {}
 #     user_message = (data.get("message") or "").strip()
 #     force_generate = bool(data.get("force_generate", False))
+#     regenerate = bool(data.get("regenerate", False))
 #     if not user_message:
 #         return jsonify({"error": "Please provide a 'message' field with your requirements"}), 400
 
+#     if not regenerate:
+#         reused = _reuse_saved_documents(project, user_message)
+#         if reused is not None:
+#             return reused
+
+#     # one generation per project at a time: a double click / client retry / proxy timeout-retry would
+#     # otherwise start a second, fully paid generation while the first one is still running
+#     with _INTAKE_BUSY_LOCK:
+#         if project_id in _INTAKE_BUSY:
+#             return jsonify({
+#                 "status": "generation_in_progress",
+#                 "message": "The documents for this project are still being generated. Please wait - "
+#                            "do not resend; fetch them with GET /documentation/edit/BRD/{id} once finished."
+#             }), 409
+#         _INTAKE_BUSY.add(project_id)
+#     try:
+#         reset_usage()
+#         return _requirements_intake_impl(project, project_id, user_message, force_generate)
+#     finally:
+#         with _INTAKE_BUSY_LOCK:
+#             _INTAKE_BUSY.discard(project_id)
+
+
+# def _requirements_intake_impl(project, project_id, user_message, force_generate):
 #     existing_context = get_project_context(project_id)
 #     analysis = {"enough_information": True, "summary_of_understanding": None}
 
@@ -1179,60 +1311,73 @@
 #     _save_document(project, "BRD", brd_content)
 #     _save_document(project, "SRC", src_content)
 #     db.session.commit()
+#     _store_doc_meta(project_id, _ctx_hash(full_context), quality)
 
 #     generate_diagrams(project, full_context)
+
+#     usage = get_usage()
+#     logger.info("requirements-intake project %s done: ~$%s over %s LLM calls",
+#                 project_id, usage["estimated_cost_usd"], usage["llm_calls"])
 
 #     return jsonify({
 #         "status": "documents_generated",
 #         "message": "BRD and SRC have been generated and quality-checked.",
 #         "summary_of_understanding": analysis.get("summary_of_understanding"),
 #         "quality": quality,
+#         "usage": usage,
 #         "brd": brd_content,
 #         "src": src_content
 #     }), 200
 
 
 # # ======================================================================
-# # 14. ENDPOINT 2 - download BRD + SRC as Word documents
+# # 14. ENDPOINT 2 - Word download links
 # #     GET /documentation/BRD-SRC/<project_id>
+# #         -> returns {"brd_download_link": ..., "src_download_link": ...}
+# #     GET /documentation/download/<doc_type>/<project_id>
+# #         -> builds the Word file on demand from the saved JSON and streams it
+# #            (no dependency on local disk, so it works on Cloud Run)
 # # ======================================================================
 # @documents_blueprint.route('/documentation/BRD-SRC/<int:project_id>', methods=['GET'])
 # def download_brd_src_documentation(project_id: int):
 #     project = Project.query.get(project_id)
 #     if not project:
-#         return jsonify({"error": "Project not found"}), 404
-
-#     static_dir = os.path.join(os.getcwd(), "static")
-#     temp_dir = os.path.join(os.getcwd(), "temp")
-#     os.makedirs(static_dir, exist_ok=True)
-#     os.makedirs(temp_dir, exist_ok=True)
-
-#     diagrams = [
-#         {"DiagramType": d.DiagramType, "DiagramData": d.DiagramData}
-#         for d in SystemArchitectureDiagram.query.filter_by(ProjectID=project_id).all()
-#     ]
+#         return jsonify({"error": "Project not found", "project_id": project_id}), 404
 
 #     links = {}
 #     for doc_type, key in [("BRD", "brd_download_link"), ("SRC", "src_download_link")]:
 #         doc = Documentation.query.filter_by(ProjectID=project_id, DocumentType=doc_type).first()
 #         if not doc:
 #             return jsonify({"error": f"{doc_type} not found for this project. Run requirements-intake first."}), 404
-#         try:
-#             content_json = json.loads(doc.DocumentContent)
-#             file_name = f"{doc_type}_{_safe_name(project.ProjectName)}_{project.ProjectID}.docx"
-#             file_path = os.path.join(temp_dir, file_name)
-#             build_document(doc_type, content_json, project, file_path,
-#                            diagrams=diagrams if doc_type == "SRC" else None)
-#             shutil.copy(file_path, os.path.join(static_dir, file_name))
-#             links[key] = url_for('static', filename=file_name, _external=True)
-#         except Exception as e:  # noqa: BLE001
-#             logger.error(f"Failed to build {doc_type} Word file: {e}")
-#             return jsonify({
-#                 "error": "Failed to parse the stored document or create the Word file.",
-#                 "details": str(e)
-#             }), 500
+#         links[key] = url_for('documents.download_single_document',
+#                              doc_type=doc_type, project_id=project_id, _external=True)
 
 #     return jsonify(links), 200
+
+
+# @documents_blueprint.route('/documentation/download/<string:doc_type>/<int:project_id>', methods=['GET'])
+# def download_single_document(doc_type, project_id):
+#     project, doc, doc_type, err = _find_document(doc_type, project_id)
+#     if err:
+#         return err
+
+#     try:
+#         content = json.loads(doc.DocumentContent)
+#         diagrams = _diagrams_for_docx(project_id) if doc_type == "SRC" else None
+#         file_path, file_name = _build_word_file(doc_type, content, project, diagrams)
+#     except Exception as e:  # noqa: BLE001
+#         logger.error(f"Failed to build {doc_type} Word file: {e}")
+#         return jsonify({
+#             "error": "Failed to parse the stored document or create the Word file.",
+#             "details": str(e)
+#         }), 500
+
+#     return send_file(
+#         file_path,
+#         as_attachment=True,
+#         download_name=file_name,
+#         mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+#     )
 
 
 # # kept so older code that imported the first function name keeps working (no second route)
@@ -1250,15 +1395,10 @@
 # #           "content": { ...the edited document JSON... },   # optional if only diagrams
 # #           "diagrams": [ { "DiagramID"| "DiagramType", "blocks": [{"key":"content","value":"..."}] } ]  # SRC only
 # #         }
-# #         -> saves the edited JSON / diagram block content, rebuilds the Word file
+# #         -> saves the edited JSON / diagram block content, validates by building the Word file
 # #            and returns download link + updated content + diagrams (with blocks)
 # #     doc_type : BRD or SRC
 # # ======================================================================
-# def _clean_doc_type(doc_type):
-#     doc_type = (doc_type or "").strip().upper()
-#     return doc_type if doc_type in ("BRD", "SRC") else None
-
-
 # def _ordered_json(payload, status=200):
 #     """JSON response that keeps the key order exactly as stored.
 #     (Flask's jsonify sorts keys alphabetically, which scrambles the sections, the table
@@ -1380,17 +1520,9 @@
 
 # @documents_blueprint.route('/documentation/edit/<string:doc_type>/<int:project_id>', methods=['GET'])
 # def get_editable_document(doc_type, project_id):
-#     doc_type = _clean_doc_type(doc_type)
-#     if not doc_type:
-#         return jsonify({"error": "doc_type must be BRD or SRC"}), 400
-
-#     project = Project.query.get(project_id)
-#     if not project:
-#         return jsonify({"error": "Project not found"}), 404
-
-#     doc = Documentation.query.filter_by(ProjectID=project_id, DocumentType=doc_type).first()
-#     if not doc:
-#         return jsonify({"error": f"{doc_type} not found for this project. Run requirements-intake first."}), 404
+#     project, doc, doc_type, err = _find_document(doc_type, project_id)
+#     if err:
+#         return err
 
 #     try:
 #         stored = json.loads(doc.DocumentContent)
@@ -1424,13 +1556,11 @@
 #     """Body: {"content": {...}}
 #     Sections that are NOT sent keep their stored value (so a partial payload can never delete content).
 #     To delete a section on purpose send it as null. Send {"replace": true} to replace the whole document."""
-#     doc_type = _clean_doc_type(doc_type)
-#     if not doc_type:
-#         return jsonify({"error": "doc_type must be BRD or SRC"}), 400
+#     logger.info("PUT edit: raw doc_type=%r project_id=%r", doc_type, project_id)
 
-#     project = Project.query.get(project_id)
-#     if not project:
-#         return jsonify({"error": "Project not found"}), 404
+#     project, doc, doc_type, err = _find_document(doc_type, project_id)
+#     if err:
+#         return err
 
 #     data = request.get_json(silent=True) or {}
 #     incoming = data.get("content")
@@ -1439,12 +1569,9 @@
 #     only_diagrams = isinstance(diagrams_incoming, list) and (not isinstance(incoming, dict) or not incoming)
 
 #     if not only_diagrams and (not isinstance(incoming, dict) or not incoming):
-#         return jsonify({"error": "Please send the edited document as a non-empty JSON object in the 'content' field (or send 'diagrams' to update diagram blocks only)"}), 400
+#         return jsonify({"error": "Please send the edited document as a non-empty JSON object in the 'content' field "
+#                                  "(or send 'diagrams' to update diagram blocks only)"}), 400
 #     replace = bool(data.get("replace", False))
-
-#     doc = Documentation.query.filter_by(ProjectID=project_id, DocumentType=doc_type).first()
-#     if not doc:
-#         return jsonify({"error": f"{doc_type} not found for this project. Run requirements-intake first."}), 404
 
 #     try:
 #         stored = json.loads(doc.DocumentContent) if doc.DocumentContent else {}
@@ -1477,24 +1604,16 @@
 #             logger.error(f"Failed to update diagram blocks: {e}")
 #             return jsonify({"error": "Failed to update diagram block content.", "details": str(e)}), 500
 
-#     static_dir = os.path.join(os.getcwd(), "static")
-#     temp_dir = os.path.join(os.getcwd(), "temp")
-#     os.makedirs(static_dir, exist_ok=True)
-#     os.makedirs(temp_dir, exist_ok=True)
-
-#     # build the Word file first - if it fails, the stored document is left untouched
+#     # Build the Word file first as a validity check - if it fails, the stored document is left untouched.
+#     # The file lives in /tmp only; the download link below rebuilds it on demand.
 #     try:
-#         # build_document expects simple {DiagramType, DiagramData} list (no blocks)
 #         diagrams_for_docx = None
 #         if doc_type == "SRC":
 #             diagrams_for_docx = [
 #                 {"DiagramType": d["DiagramType"], "DiagramData": d["DiagramData"]}
 #                 for d in (editor_diagrams or [])
 #             ]
-#         file_name = f"{doc_type}_{_safe_name(project.ProjectName)}_{project.ProjectID}.docx"
-#         file_path = os.path.join(temp_dir, file_name)
-#         build_document(doc_type, content, project, file_path, diagrams=diagrams_for_docx)
-#         shutil.copy(file_path, os.path.join(static_dir, file_name))
+#         _build_word_file(doc_type, content, project, diagrams_for_docx)
 #     except Exception as e:  # noqa: BLE001
 #         logger.error(f"Failed to build edited {doc_type} Word file: {e}")
 #         return jsonify({"error": "Failed to create the Word file from the edited content.", "details": str(e)}), 500
@@ -1508,35 +1627,39 @@
 #         logger.error(f"Failed to save edited {doc_type}: {e}")
 #         return jsonify({"error": "Failed to save the edited document.", "details": str(e)}), 500
 
-#     # ?v=<timestamp> stops the browser showing an older cached copy of the same file name
-#     link = url_for('static', filename=file_name, _external=True) + f"?v={int(datetime.now().timestamp())}"
+#     # ?v=<timestamp> stops the browser showing an older cached copy
+#     link = url_for('documents.download_single_document',
+#                    doc_type=doc_type, project_id=project_id, _external=True) + f"?v={int(datetime.now().timestamp())}"
+#     full_content = _full_editable_content(doc_type, content, project)
 #     response_payload = {
 #         "message": f"{doc_type} updated successfully",
 #         "project_id": project_id,
 #         "doc_type": doc_type,
 #         "download_link": link,
-#         "content": _full_editable_content(doc_type, content, project),
-#         "sections": [{"key": k, "type": _section_type(v), "value": v}
-#                      for k, v in _full_editable_content(doc_type, content, project).items()],
+#         "content": full_content,
+#         "sections": [{"key": k, "type": _section_type(v), "value": v} for k, v in full_content.items()],
 #     }
 #     if doc_type == "SRC":
 #         # same endpoint returns the (possibly modified) diagrams with blocks
 #         response_payload["diagrams"] = editor_diagrams or _load_diagrams(project_id, for_editor=True)
 #     return _ordered_json(response_payload, 200)
 
-
 # documents.py
 """
 BRD + SRC generation with a built-in quality gate.
 
 Pipeline (POST /requirements-intake/<project_id>)
-  1. check the requirement message is detailed enough (else ask questions)
-  2. extract a structured PROJECT BRIEF from the raw text (no lossy summary)
-  3. generate the BRD section-group by section-group
-  4. score the BRD (100-point rubric in code + AI reviewer); revise weak parts
-     until the score >= DOC_TARGET_SCORE (default 95) or the round limit is hit
-  5. generate the SRC (traceable to the BRD ids) and run the same gate
-  6. save both, generate diagrams, return the documents + quality report
+  1. if documents already exist and the message is only a greeting / has no new requirements
+     -> friendly "already generated" reply (no AI generation)
+  2. check the requirement message is detailed enough (else ask questions)
+  3. start the generation in a BACKGROUND thread and return 202 immediately (no 502 / timeout)
+     - extract a structured PROJECT BRIEF from the raw text
+     - generate the BRD section-group by section-group, score + revise until target score
+     - generate the SRC (traceable to the BRD ids) and run the same gate
+     - save both, generate diagrams
+  4. the frontend re-sends the SAME message every few seconds:
+       generation_in_progress (202) -> keep waiting
+       documents_generated    (200) -> finished, documents are in the response
 
 Download (GET /documentation/BRD-SRC/<project_id>) returns links to both Word files.
 Each link is built on demand from the saved JSON (GET /documentation/download/<doc_type>/<project_id>),
@@ -1558,7 +1681,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from services_v2 import (openai_response, openai_json_response, TruncatedError,
                          reset_usage, get_usage)
-from flask import Blueprint, request, jsonify, url_for, Response, send_file
+from flask import Blueprint, request, jsonify, url_for, Response, send_file, current_app
 
 from models import db, Project, Documentation, Conversation, SystemArchitectureDiagram
 from content import PROMPT_TEMPLATES
@@ -2612,7 +2735,7 @@ def _append_requirement_message(project_id, message):
     if not any(qa.get("Q") == "User requirement message" and (qa.get("A") or "").strip() == message
                for qa in qa_list):
         qa_list.append({"Q": "User requirement message", "A": message})
-    data = dict(conversation.conversation_data or {})   # keep other keys such as doc_meta
+    data = dict(conversation.conversation_data or {})   # keep other keys such as doc_meta / job
     data["conversation"] = qa_list
     conversation.conversation_data = data
     db.session.commit()
@@ -2675,10 +2798,26 @@ def _build_word_file(doc_type, content, project, diagrams=None):
 
 
 # ======================================================================
-# 13. ENDPOINT 1 - requirements intake
+# 13. ENDPOINT 1 - requirements intake  (NO new endpoint, no more 502)
 #     POST /requirements-intake/<project_id>
-#     Body: {"message": "...", "force_generate": false}
+#     Body: {"message": "...", "force_generate": false, "regenerate": false}
+#
+#     Possible responses
+#       200 need_more_info              -> show clarifying_questions
+#       200 documents_already_generated -> docs exist and the message has no new requirements (e.g. "hi")
+#       202 generation_started          -> generation runs in the background; re-send the SAME message to check
+#       202 generation_in_progress      -> still running; re-send the SAME message again in a few seconds
+#       200 documents_generated         -> finished; brd + src are in the response (saved copy, no AI cost)
+#
+#     Frontend: after generation_started, re-send the same message every ~5-10 s
+#     (WITHOUT "regenerate") until status == documents_generated.
 # ======================================================================
+GREETING_RE = re.compile(
+    r"^\s*(hi+|hello+|hey+|hii+|yo|ok(ay)?|test|thanks?|thank you|good (morning|afternoon|evening))\W*$", re.I)
+
+JOB_STALE_MINUTES = 30
+
+
 def _ctx_hash(context):
     return hashlib.sha256((context or "").encode("utf-8")).hexdigest()
 
@@ -2693,6 +2832,63 @@ def _store_doc_meta(project_id, ctx_hash, quality):
                         "generated_at": datetime.now().isoformat(timespec="seconds")}
     conv.conversation_data = data
     db.session.commit()
+
+
+# ---- background job state (kept in the DB so every Cloud Run instance sees it)
+def _set_job(project_id, state, error=None, usage=None):
+    conv = Conversation.query.filter_by(project_id=project_id).first()
+    if not conv:
+        return
+    data = dict(conv.conversation_data or {})
+    data["job"] = {"state": state, "error": error, "usage": usage,
+                   "updated_at": datetime.now().isoformat(timespec="seconds")}
+    conv.conversation_data = data
+    db.session.commit()
+
+
+def _get_job(project_id):
+    conv = Conversation.query.filter_by(project_id=project_id).first()
+    job = ((conv.conversation_data if conv else None) or {}).get("job")
+    if job and job.get("state") == "running":
+        try:
+            age = datetime.now() - datetime.fromisoformat(job["updated_at"])
+            if age.total_seconds() > JOB_STALE_MINUTES * 60:
+                return {"state": "failed", "error": "Previous generation timed out or the server restarted."}
+        except Exception:  # noqa: BLE001
+            pass
+    return job
+
+
+def _documents_exist(project_id):
+    return all(Documentation.query.filter_by(ProjectID=project_id, DocumentType=t).first()
+               for t in ("BRD", "SRC"))
+
+
+def _message_in_conversation(project_id, message):
+    conv = Conversation.query.filter_by(project_id=project_id).first()
+    qa = ((conv.conversation_data if conv else None) or {}).get("conversation") or []
+    return any((x.get("A") or "").strip() == message for x in qa if isinstance(x, dict))
+
+
+def _has_new_requirements(message, existing_context):
+    """Cheap check: is this message real new/changed requirements, or just chat ("hi", thanks, a question)?"""
+    if GREETING_RE.match(message) or len(message.split()) < 4:
+        return False
+    prompt = f"""A BRD and SRC already exist for this project. Decide if the NEW MESSAGE adds, changes or removes
+project requirements (features, users, constraints, goals, scope), or is only a greeting / small talk / question.
+EXISTING CONTEXT (truncated):
+{existing_context[:3000]}
+
+NEW MESSAGE:
+{message}
+
+Return ONLY JSON: {{"has_new_requirements": true/false}}"""
+    try:
+        data = _ask_json(prompt, model=FAST_MODEL, max_tokens=500, temperature=0)
+        return bool(data.get("has_new_requirements"))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("follow-up classification failed: %s", exc)
+        return len(message.split()) >= 8   # fallback heuristic
 
 
 def _reuse_saved_documents(project, user_message):
@@ -2717,14 +2913,14 @@ def _reuse_saved_documents(project, user_message):
         except Exception:  # noqa: BLE001
             return None
     logger.info("requirements-intake: project %s unchanged -> returned saved documents (no AI cost)", project.ProjectID)
+    job = cd.get("job") or {}
     return jsonify({
         "status": "documents_generated",
-        "message": "BRD and SRC are already generated for this requirement text - returned the saved versions "
-                   "(no new AI cost). Send \"regenerate\": true to rebuild them from scratch.",
+        "message": "BRD and SRC are generated for this requirement text.",
         "reused": True,
         "summary_of_understanding": None,
         "quality": meta.get("quality"),
-        "usage": {"estimated_cost_usd": 0.0, "llm_calls": 0},
+        "usage": job.get("usage") or {"estimated_cost_usd": 0.0, "llm_calls": 0},
         "brd": docs["BRD"],
         "src": docs["SRC"],
     }), 200
@@ -2732,6 +2928,43 @@ def _reuse_saved_documents(project, user_message):
 
 _INTAKE_BUSY = set()
 _INTAKE_BUSY_LOCK = threading.Lock()
+
+
+def _release_busy(project_id):
+    with _INTAKE_BUSY_LOCK:
+        _INTAKE_BUSY.discard(project_id)
+
+
+def _generation_worker(app, project_id, full_context):
+    """Runs in a background thread: the HTTP request has already returned (202)."""
+    with app.app_context():
+        try:
+            reset_usage()
+            project = Project.query.get(project_id)
+            brd, src, quality = generate_quality_documents(project, full_context)
+            _save_document(project, "BRD", brd)
+            _save_document(project, "SRC", src)
+            db.session.commit()
+            _store_doc_meta(project_id, _ctx_hash(full_context), quality)
+            try:
+                generate_diagrams(project, full_context)
+            except Exception as e:  # noqa: BLE001  (a diagram failure must not lose the documents)
+                db.session.rollback()
+                logger.error(f"Diagram generation failed: {e}")
+            usage = get_usage()
+            logger.info("requirements-intake project %s done: ~$%s over %s LLM calls",
+                        project_id, usage["estimated_cost_usd"], usage["llm_calls"])
+            _set_job(project_id, "done", usage=usage)
+        except Exception as e:  # noqa: BLE001
+            db.session.rollback()
+            logger.exception("Background generation failed")
+            try:
+                _set_job(project_id, "failed", error=str(e))
+            except Exception:  # noqa: BLE001
+                db.session.rollback()
+        finally:
+            _release_busy(project_id)
+            db.session.remove()
 
 
 @documents_blueprint.route('/requirements-intake/<int:project_id>', methods=['POST'])
@@ -2747,30 +2980,54 @@ def requirements_intake(project_id):
     if not user_message:
         return jsonify({"error": "Please provide a 'message' field with your requirements"}), 400
 
+    # 1. a generation is already running -> never start a second one (also serves as the "status check")
+    job = _get_job(project_id)
+    if (job and job.get("state") == "running") or project_id in _INTAKE_BUSY:
+        return jsonify({
+            "status": "generation_in_progress",
+            "message": "Your BRD and SRC are still being generated. Please wait - send the same message "
+                       "again in a few seconds to check (do not send 'regenerate')."
+        }), 202
+
     if not regenerate:
+        # 2. this exact message was already generated -> return the saved documents (no AI cost)
         reused = _reuse_saved_documents(project, user_message)
         if reused is not None:
             return reused
 
-    # one generation per project at a time: a double click / client retry / proxy timeout-retry would
-    # otherwise start a second, fully paid generation while the first one is still running
+        # 3. documents exist and this message is NOT new requirements (e.g. "hi") -> friendly reply
+        #    (a message already stored in the conversation is a retry of a failed run, so it is not "chat")
+        if _documents_exist(project_id) and not _message_in_conversation(project_id, user_message) \
+                and not _has_new_requirements(user_message, get_project_context(project_id)):
+            return jsonify({
+                "status": "documents_already_generated",
+                "message": "Your BRD and SRC documents are already generated for this project. "
+                           "If you want any changes or additions, please send the new or updated "
+                           "requirements in your message and I will update the documents.",
+                "brd_download_link": url_for('documents.download_single_document', doc_type="BRD",
+                                             project_id=project_id, _external=True),
+                "src_download_link": url_for('documents.download_single_document', doc_type="SRC",
+                                             project_id=project_id, _external=True),
+            }), 200
+
+    # 4. one generation per project at a time
     with _INTAKE_BUSY_LOCK:
         if project_id in _INTAKE_BUSY:
-            return jsonify({
-                "status": "generation_in_progress",
-                "message": "The documents for this project are still being generated. Please wait - "
-                           "do not resend; fetch them with GET /documentation/edit/BRD/{id} once finished."
-            }), 409
+            return jsonify({"status": "generation_in_progress",
+                            "message": "Your BRD and SRC are still being generated."}), 202
         _INTAKE_BUSY.add(project_id)
+
+    started = False
     try:
-        reset_usage()
-        return _requirements_intake_impl(project, project_id, user_message, force_generate)
+        response, started = _requirements_intake_impl(project, project_id, user_message, force_generate)
+        return response
     finally:
-        with _INTAKE_BUSY_LOCK:
-            _INTAKE_BUSY.discard(project_id)
+        if not started:           # the worker thread releases the flag itself when it was started
+            _release_busy(project_id)
 
 
 def _requirements_intake_impl(project, project_id, user_message, force_generate):
+    """Returns (flask_response, generation_started)."""
     existing_context = get_project_context(project_id)
     analysis = {"enough_information": True, "summary_of_understanding": None}
 
@@ -2812,12 +3069,14 @@ Rules:
             analysis = json.loads(extract_json_only(openai_response(analysis_prompt)))
         except Exception as e:  # noqa: BLE001
             logger.error(f"Analysis failed: {e}")
-            return jsonify({"error": "Failed to analyze requirements", "details": str(e)}), 500
+            return (jsonify({"error": "Failed to analyze requirements", "details": str(e)}), 500), False
 
-    _append_requirement_message(project_id, user_message)
+    # greetings / small talk are never stored as project requirements
+    if not GREETING_RE.match(user_message):
+        _append_requirement_message(project_id, user_message)
 
     if not analysis.get("enough_information", False):
-        return jsonify({
+        return (jsonify({
             "status": "need_more_info",
             "message": "I need some more details before I can generate high-quality BRD and SRC documents.",
             "summary_of_understanding": analysis.get("summary_of_understanding"),
@@ -2825,36 +3084,29 @@ Rules:
             "clarifying_questions": analysis.get("clarifying_questions", []),
             "next_action": "Please answer the clarifying questions and send another message "
                            "(or send force_generate=true to generate with what we have)."
-        }), 200
+        }), 200), False
 
     full_context = get_project_context(project_id)
+    if not full_context:
+        return (jsonify({"error": "No requirement text available to generate documents from"}), 400), False
 
+    # start the long job in the background and answer immediately -> no gateway timeout / 502
+    _set_job(project_id, "running")
+    app = current_app._get_current_object()
     try:
-        brd_content, src_content, quality = generate_quality_documents(project, full_context)
+        threading.Thread(target=_generation_worker, args=(app, project_id, full_context), daemon=True).start()
     except Exception as e:  # noqa: BLE001
-        logger.error(f"Document generation failed: {e}")
-        return jsonify({"error": "Failed to generate documents", "details": str(e)}), 500
+        logger.error(f"Could not start generation thread: {e}")
+        _set_job(project_id, "failed", error=str(e))
+        return (jsonify({"error": "Failed to start document generation", "details": str(e)}), 500), False
 
-    _save_document(project, "BRD", brd_content)
-    _save_document(project, "SRC", src_content)
-    db.session.commit()
-    _store_doc_meta(project_id, _ctx_hash(full_context), quality)
-
-    generate_diagrams(project, full_context)
-
-    usage = get_usage()
-    logger.info("requirements-intake project %s done: ~$%s over %s LLM calls",
-                project_id, usage["estimated_cost_usd"], usage["llm_calls"])
-
-    return jsonify({
-        "status": "documents_generated",
-        "message": "BRD and SRC have been generated and quality-checked.",
+    return (jsonify({
+        "status": "generation_started",
+        "message": "Your requirements were received. BRD and SRC generation has started and takes a few minutes. "
+                   "Send the same message again every few seconds to check - when it is finished the "
+                   "documents are returned.",
         "summary_of_understanding": analysis.get("summary_of_understanding"),
-        "quality": quality,
-        "usage": usage,
-        "brd": brd_content,
-        "src": src_content
-    }), 200
+    }), 202), True
 
 
 # ======================================================================
