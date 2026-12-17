@@ -1568,9 +1568,9 @@ from doc_export import (build_document, default_revision_history, default_signof
 logger = logging.getLogger(__name__)
 documents_blueprint = Blueprint('documents', __name__)
 
-DOC_MODEL = os.getenv("DOC_MODEL", "gpt-4o")
+DOC_MODEL = os.getenv("DOC_MODEL", "gpt-4o-mini")
 FAST_MODEL = os.getenv("DOC_FAST_MODEL", "gpt-4o-mini")
-TARGET_SCORE = int(os.getenv("DOC_TARGET_SCORE", "95"))
+TARGET_SCORE = int(os.getenv("DOC_TARGET_SCORE", "80"))
 MAX_ROUNDS = int(os.getenv("DOC_MAX_REVISION_ROUNDS", "2"))
 LLM_REVIEW = os.getenv("DOC_LLM_REVIEW", "1") != "0"
 MAX_WORKERS = int(os.getenv("DOC_MAX_WORKERS", "4"))
